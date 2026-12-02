@@ -12,3 +12,6 @@ EXIT_INPUT_ERROR: Final = 4
 EXIT_INTERRUPTED: Final = 130
 
 ENV_CONFIG_PATH: Final = "JWTSCOPE_CONFIG"
+
+COMMANDS: Final = ("decode", "verify", "encode", "mcp", "config", "completion")
+ROOT_OPTIONS: Final = ("--help", "-h", "--version")

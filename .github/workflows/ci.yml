@@ -16,6 +16,7 @@ jobs:
   lint:
     name: Lint and type check
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,6 +36,7 @@ jobs:
   test:
     name: Test ${{ matrix.os }} / Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -49,5 +51,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - name: Install
         run: uv sync --all-extras --locked
-      - name: Test
+      - name: Test with coverage gate
+        if: runner.os != 'Windows'
         run: uv run pytest --cov=jwtscope --cov-report=term-missing --cov-fail-under=95
+      - name: Test (terminal tests skipped on Windows, so no coverage gate)
+        if: runner.os == 'Windows'
+        run: uv run pytest --cov=jwtscope --cov-report=term-missing
