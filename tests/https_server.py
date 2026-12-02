@@ -143,6 +143,7 @@ def serve(folder: Path) -> Iterator[Server]:
     httpd.routes = routes  # type: ignore[attr-defined]
     httpd.hits = hits  # type: ignore[attr-defined]
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert_file, key_file)
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     thread = threading.Thread(target=httpd.serve_forever, args=(0.05,), daemon=True)

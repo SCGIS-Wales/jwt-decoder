@@ -129,6 +129,12 @@ def test_redirects_can_be_limited_to_allowed_urls(server: Server) -> None:
     assert "/other/keys" not in server.hits
 
 
+def test_contexts_refuse_protocols_older_than_tls_1_2(server: Server) -> None:
+    for context in (make_ssl_context(), make_ssl_context(str(server.ca_file))):
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_2
+        assert context.verify_mode == ssl.CERT_REQUIRED
+
+
 def test_responses_above_the_limit_are_refused(server: Server) -> None:
     server.routes["/big"] = Reply(200, b'{"x": "' + b"a" * 2000 + b'"}')
     with pytest.raises(FetchError, match="sent more than 1000 bytes"):
@@ -255,6 +261,7 @@ def test_context_from_env(tmp_path: Path) -> None:
     context = context_from_env({})
     assert context.verify_mode == ssl.CERT_REQUIRED
     assert context.check_hostname
+    assert context.minimum_version == ssl.TLSVersion.TLSv1_2
     missing = tmp_path / "missing.pem"
     with pytest.raises(FetchError, match=r"cannot load the CA bundle .* named by SSL_CERT_FILE"):
         context_from_env({"SSL_CERT_FILE": str(missing)})

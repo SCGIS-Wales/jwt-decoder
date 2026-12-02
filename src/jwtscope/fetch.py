@@ -29,6 +29,7 @@ MAX_BACKOFF_SECONDS: Final = 8.0
 MAX_RETRY_AFTER_SECONDS: Final = 30.0
 USER_AGENT: Final = f"jwtscope/{__version__}"
 ENV_CA_FILE: Final = "SSL_CERT_FILE"
+MIN_TLS_VERSION: Final = ssl.TLSVersion.TLSv1_2
 _MAX_AGE: Final = re.compile(r"(?:^|,)\s*max-age\s*=\s*\"?(\d{1,10})\"?\s*(?:,|$)", re.IGNORECASE)
 _NO_REUSE: Final = re.compile(r"(?:^|,)\s*(?:no-store|no-cache)\s*(?:,|$)", re.IGNORECASE)
 
@@ -63,7 +64,14 @@ def check_url(url: str) -> str:
 def make_ssl_context(cafile: str | None = None) -> ssl.SSLContext:
     """A client context that verifies certificates and host names: against ``cafile`` when
     given, otherwise against the operating system's trust store (truststore, or OpenSSL's
-    default locations when truststore is not installed)."""
+    default locations when truststore is not installed). Nothing older than TLS 1.2 is
+    accepted, whatever the OpenSSL configuration says."""
+    context = _trusting_context(cafile)
+    context.minimum_version = MIN_TLS_VERSION
+    return context
+
+
+def _trusting_context(cafile: str | None) -> ssl.SSLContext:
     if cafile:
         return ssl.create_default_context(cafile=cafile)
     try:
