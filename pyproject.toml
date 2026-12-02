@@ -84,6 +84,7 @@ addopts = "-ra"
 
 [tool.coverage.run]
 source = ["jwtscope"]
+omit = ["*/jwtscope/__main__.py"]
 branch = false
 
 [tool.coverage.report]

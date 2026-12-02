@@ -14,3 +14,7 @@ def test_version_reports_package_version() -> None:
 
 def test_unknown_option_returns_usage_exit_code() -> None:
     assert main(["--no-such-option"]) == EXIT_USAGE
+
+
+def test_help_exits_cleanly() -> None:
+    assert main(["--help"]) == 0

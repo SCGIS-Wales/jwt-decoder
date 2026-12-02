@@ -1,0 +1,26 @@
+# Packaged defaults for jwtscope. A user file overrides any key below.
+output:
+  format: text            # text | json
+  colour: auto            # auto | always | never
+  timezone: utc           # utc | local | +HH:MM | -HH:MM
+limits:
+  max_token_bytes: 65536
+  max_key_file_bytes: 1048576
+time_claims: [exp, nbf, iat, auth_time, updated_at]
+verify:
+  leeway_seconds: 0
+  require_exp: true
+  enforce_minimum_key_length: true
+  allowed_algorithms:
+    [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, HS256, HS384, HS512]
+encode:
+  default_algorithm: RS256
+  default_lifetime_seconds: 3600
+mcp:
+  transport: stdio        # stdio | streamable-http
+  host: 127.0.0.1
+  port: 8765
+  allow_clipboard: false
+logging:
+  level: WARNING
+claims: {}                # extra claim labels, for example dept: Department

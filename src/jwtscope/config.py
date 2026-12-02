@@ -1,0 +1,281 @@
+"""Load, merge and validate configuration.
+
+The packaged ``defaults.yaml`` is overridden by a user file (``JWTSCOPE_CONFIG`` or
+``<app dir>/config.yaml``), which command line options override in turn.
+"""
+
+import os
+import re
+from collections.abc import Callable, Mapping
+from importlib import resources
+from pathlib import Path
+from typing import Any, Final, TypedDict, cast
+
+import click
+import yaml
+
+from jwtscope.constants import APP_NAME, ENV_CONFIG_PATH
+from jwtscope.errors import ConfigError
+
+CONFIG_FILE_NAME: Final = "config.yaml"
+
+SIGNING_ALGORITHMS: Final = (
+    "HS256",
+    "HS384",
+    "HS512",
+    "RS256",
+    "RS384",
+    "RS512",
+    "PS256",
+    "PS384",
+    "PS512",
+    "ES256",
+    "ES256K",
+    "ES384",
+    "ES512",
+    "EdDSA",
+)
+
+_FORMATS: Final = ("text", "json")
+_COLOURS: Final = ("auto", "always", "never")
+_TRANSPORTS: Final = ("stdio", "streamable-http")
+_LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+_TZ_PATTERN: Final = re.compile(r"^(utc|local|[+-]\d{2}:\d{2})$", re.IGNORECASE)
+_CLAIM_PATTERN: Final = re.compile(r"^\S{1,128}$")
+
+
+class OutputConfig(TypedDict):
+    format: str
+    colour: str
+    timezone: str
+
+
+class LimitsConfig(TypedDict):
+    max_token_bytes: int
+    max_key_file_bytes: int
+
+
+class VerifyConfig(TypedDict):
+    leeway_seconds: int
+    require_exp: bool
+    enforce_minimum_key_length: bool
+    allowed_algorithms: list[str]
+
+
+class EncodeConfig(TypedDict):
+    default_algorithm: str
+    default_lifetime_seconds: int
+
+
+class McpConfig(TypedDict):
+    transport: str
+    host: str
+    port: int
+    allow_clipboard: bool
+
+
+class LoggingConfig(TypedDict):
+    level: str
+
+
+class Config(TypedDict):
+    output: OutputConfig
+    limits: LimitsConfig
+    time_claims: list[str]
+    verify: VerifyConfig
+    encode: EncodeConfig
+    mcp: McpConfig
+    logging: LoggingConfig
+    claims: dict[str, str]
+
+
+def default_config_dir() -> Path:
+    """Return the per user application directory."""
+    return Path(click.get_app_dir(APP_NAME))
+
+
+def user_config_path(env: Mapping[str, str]) -> Path | None:
+    """Return the user configuration file named by the environment, if any."""
+    value = env.get(ENV_CONFIG_PATH, "").strip()
+    return Path(value).expanduser() if value else None
+
+
+def _read_packaged(name: str) -> Any:
+    text = resources.files("jwtscope").joinpath(name).read_text(encoding="utf-8")
+    return yaml.safe_load(text)
+
+
+def _read_yaml_file(path: Path) -> Any:
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read configuration file {path}: {exc.strerror}") from None
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"configuration file {path} is not valid YAML: {exc}") from None
+
+
+def _merge(
+    base: Mapping[str, Any], override: Mapping[str, Any], prefix: str = ""
+) -> dict[str, Any]:
+    """Merge ``override`` into ``base`` two levels deep, rejecting unknown keys."""
+    merged = dict(base)
+    for key, value in override.items():
+        dotted = f"{prefix}{key}"
+        if key not in base:
+            raise ConfigError(f"unknown configuration key {dotted}")
+        if key == "claims":
+            if not isinstance(value, Mapping):
+                raise ConfigError("claims must be a mapping of claim name to label")
+            merged[key] = {**base[key], **value}
+        elif isinstance(base[key], Mapping) and not prefix:
+            if not isinstance(value, Mapping):
+                raise ConfigError(f"{dotted} must be a mapping")
+            merged[key] = _merge(base[key], value, prefix=f"{dotted}.")
+        else:
+            merged[key] = value
+    return merged
+
+
+def _expect(cond: bool, message: str) -> None:
+    if not cond:
+        raise ConfigError(message)
+
+
+def _is_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_output(section: Mapping[str, Any]) -> None:
+    _expect(section["format"] in _FORMATS, f"output.format must be one of {', '.join(_FORMATS)}")
+    _expect(section["colour"] in _COLOURS, f"output.colour must be one of {', '.join(_COLOURS)}")
+    _expect(
+        isinstance(section["timezone"], str) and bool(_TZ_PATTERN.match(section["timezone"])),
+        "output.timezone must be utc, local or an offset such as +02:00",
+    )
+
+
+def _check_limits(section: Mapping[str, Any]) -> None:
+    for key in ("max_token_bytes", "max_key_file_bytes"):
+        _expect(
+            _is_int(section[key]) and section[key] > 0, f"limits.{key} must be a positive integer"
+        )
+
+
+def _check_algorithms(values: object, where: str) -> None:
+    _expect(isinstance(values, list) and bool(values), f"{where} must be a non-empty list")
+    for alg in cast(list[object], values):
+        _expect(
+            not (isinstance(alg, str) and alg.lower() == "none"),
+            f"{where} may not contain none: unsigned tokens can never be accepted",
+        )
+        _expect(
+            alg in SIGNING_ALGORITHMS,
+            f"{where} contains unsupported algorithm {alg!r}; "
+            f"supported: {', '.join(SIGNING_ALGORITHMS)}",
+        )
+
+
+def _check_verify(section: Mapping[str, Any]) -> None:
+    leeway = section["leeway_seconds"]
+    _expect(_is_int(leeway) and leeway >= 0, "verify.leeway_seconds must be zero or more")
+    for key in ("require_exp", "enforce_minimum_key_length"):
+        _expect(isinstance(section[key], bool), f"verify.{key} must be true or false")
+    _check_algorithms(section["allowed_algorithms"], "verify.allowed_algorithms")
+
+
+def _check_encode(section: Mapping[str, Any]) -> None:
+    _check_algorithms([section["default_algorithm"]], "encode.default_algorithm")
+    life = section["default_lifetime_seconds"]
+    _expect(_is_int(life) and life >= 0, "encode.default_lifetime_seconds must be zero or more")
+
+
+def _check_mcp(section: Mapping[str, Any]) -> None:
+    _expect(
+        section["transport"] in _TRANSPORTS,
+        f"mcp.transport must be one of {', '.join(_TRANSPORTS)}",
+    )
+    _expect(isinstance(section["host"], str) and bool(section["host"]), "mcp.host must be text")
+    port = section["port"]
+    _expect(_is_int(port) and 1 <= port <= 65535, "mcp.port must be between 1 and 65535")
+    _expect(
+        isinstance(section["allow_clipboard"], bool), "mcp.allow_clipboard must be true or false"
+    )
+
+
+def _check_logging(section: Mapping[str, Any]) -> None:
+    level = section["level"]
+    _expect(
+        isinstance(level, str) and level.upper() in _LEVELS,
+        f"logging.level must be one of {', '.join(_LEVELS)}",
+    )
+
+
+def _check_time_claims(values: object) -> None:
+    _expect(
+        isinstance(values, list) and all(isinstance(v, str) for v in values),
+        "time_claims must be a list of claim names",
+    )
+
+
+def _check_claims(values: Mapping[str, Any]) -> None:
+    for key, label in values.items():
+        _expect(
+            isinstance(key, str) and bool(_CLAIM_PATTERN.match(key)) and isinstance(label, str),
+            f"claims.{key} must map a claim name to a text label",
+        )
+
+
+_SECTION_CHECKS: Final[dict[str, Callable[[Any], None]]] = {
+    "output": _check_output,
+    "limits": _check_limits,
+    "time_claims": _check_time_claims,
+    "verify": _check_verify,
+    "encode": _check_encode,
+    "mcp": _check_mcp,
+    "logging": _check_logging,
+    "claims": _check_claims,
+}
+
+
+def validate_config(data: Mapping[str, Any]) -> Config:
+    """Validate a fully merged configuration and return it typed."""
+    for key, check in _SECTION_CHECKS.items():
+        check(data[key])
+    return cast(Config, dict(data))
+
+
+def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = None) -> Config:
+    """Load the effective configuration.
+
+    An explicit ``path`` or one named by ``JWTSCOPE_CONFIG`` must exist. A missing
+    file at the default location is not an error.
+    """
+    environ = os.environ if env is None else env
+    defaults = _read_packaged("defaults.yaml")
+    chosen = path or user_config_path(environ)
+    if chosen is not None and not chosen.is_file():
+        raise ConfigError(f"configuration file not found: {chosen}")
+    if chosen is None:
+        candidate = default_config_dir() / CONFIG_FILE_NAME
+        chosen = candidate if candidate.is_file() else None
+    if chosen is None:
+        return validate_config(defaults)
+    user = _read_yaml_file(chosen)
+    if user is None:
+        return validate_config(defaults)
+    if not isinstance(user, Mapping):
+        raise ConfigError(f"configuration file {chosen} must contain a mapping at the top level")
+    return validate_config(_merge(defaults, user))
+
+
+def load_claim_glossary(cfg: Config) -> dict[str, str]:
+    """Return claim labels: the packaged glossary with ``cfg['claims']`` merged over it."""
+    packaged = cast(dict[str, str], _read_packaged("claims.yaml"))
+    return {**packaged, **cfg["claims"]}
+
+
+def load_algorithm_glossary() -> dict[str, dict[str, str]]:
+    """Return the packaged JOSE algorithm glossary, keyed by ``jws``, ``jwe_alg``, ``jwe_enc``."""
+    return cast(dict[str, dict[str, str]], _read_packaged("algorithms.yaml"))

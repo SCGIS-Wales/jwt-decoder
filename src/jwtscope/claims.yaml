@@ -1,0 +1,84 @@
+# Short labels for claim names. RFC 7519 registered claims, OpenID Connect,
+# OAuth 2.0 (RFC 8693, RFC 9068), and common Microsoft Entra ID, Okta, Auth0,
+# Keycloak, Google and AWS Cognito claims.
+iss: Issuer
+sub: Subject
+aud: Audience
+exp: Expires
+nbf: Not before
+iat: Issued at
+jti: Token identifier
+# OpenID Connect
+auth_time: Authenticated at
+nonce: Nonce
+acr: Authentication context class
+amr: Authentication methods
+azp: Authorized party
+at_hash: Access token hash
+c_hash: Code hash
+s_hash: State hash
+sid: Session identifier
+name: Full name
+given_name: Given name
+family_name: Family name
+middle_name: Middle name
+nickname: Nickname
+preferred_username: Preferred username
+profile: Profile page
+picture: Picture
+website: Website
+email: Email
+email_verified: Email verified
+gender: Gender
+birthdate: Birth date
+zoneinfo: Time zone
+locale: Locale
+phone_number: Phone number
+phone_number_verified: Phone number verified
+address: Address
+updated_at: Updated at
+# OAuth 2.0
+scope: Scopes
+client_id: Client identifier
+cnf: Confirmation key
+act: Actor
+may_act: May act for
+roles: Roles
+groups: Groups
+entitlements: Entitlements
+# Microsoft Entra ID
+scp: Scopes
+appid: Application identifier
+appidacr: Application authentication method
+azpacr: Client authentication method
+tid: Tenant identifier
+oid: Object identifier
+upn: User principal name
+unique_name: Unique name
+idp: Identity provider
+ipaddr: IP address
+ver: Token version
+uti: Token identifier (internal)
+rh: Refresh hint (internal)
+aio: Session data (internal)
+wids: Directory role templates
+xms_cc: Client capabilities
+xms_tcdt: Tenant creation time
+hasgroups: Has groups
+# Okta, Auth0, Keycloak, Google, AWS Cognito
+cid: Client identifier
+uid: User identifier
+scp_list: Scopes
+org_id: Organization identifier
+permissions: Permissions
+realm_access: Realm roles
+resource_access: Client roles
+typ: Token type
+session_state: Session state
+hd: Hosted domain
+token_use: Token use
+username: User name
+"cognito:username": Cognito user name
+"cognito:groups": Cognito groups
+event_id: Event identifier
+origin_jti: Origin token identifier

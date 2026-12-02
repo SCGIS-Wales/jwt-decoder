@@ -1,0 +1,193 @@
+"""Extract a token from pasted text and parse it. Standard library only."""
+
+import base64
+import binascii
+import json
+import re
+from typing import Any, Final, Literal, TypedDict
+
+from jwtscope.errors import TokenFormatError
+
+TOKEN_RESPONSE_KEYS: Final = ("access_token", "id_token", "token")
+
+_BOM: Final = "﻿"
+_AUTH_PREFIX: Final = re.compile(r"^authorization\s*:\s*", re.IGNORECASE)
+_BEARER_PREFIX: Final = re.compile(r"^(bearer|dpop|jwt)\s+", re.IGNORECASE)
+_QUOTES: Final = (('"', '"'), ("'", "'"), ("`", "`"))
+_WHITESPACE: Final = re.compile(r"\s+")
+_B64URL: Final = re.compile(r"^[A-Za-z0-9_\-+/]*={0,2}$")
+
+
+class ParsedToken(TypedDict):
+    kind: Literal["jws", "jwe"]
+    header: dict[str, Any]
+    payload: dict[str, Any] | None
+    payload_text: str | None
+    signature_present: bool
+    warnings: list[str]
+
+
+def _from_token_response(text: str) -> str | None:
+    if not text.startswith("{"):
+        return None
+    try:
+        document = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(document, dict):
+        return None
+    for key in TOKEN_RESPONSE_KEYS:
+        value = document.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _strip_quotes(text: str) -> str:
+    for opening, closing in _QUOTES:
+        if len(text) >= 2 and text.startswith(opening) and text.endswith(closing):
+            return text[1:-1]
+    return text
+
+
+def extract_token(raw: str) -> str:
+    """Return the bare token from text copied together with its surroundings.
+
+    Handles a byte order mark, a JSON token response, an ``Authorization:`` header,
+    a ``Bearer`` prefix, surrounding quotes or backticks, and line wraps.
+    """
+    text = raw.replace(_BOM, "").strip()
+    text = _from_token_response(text) or text
+    text = _AUTH_PREFIX.sub("", text.strip())
+    text = _BEARER_PREFIX.sub("", text.strip())
+    text = _strip_quotes(text.strip())
+    return _WHITESPACE.sub("", text)
+
+
+def b64url_decode(segment: str) -> bytes:
+    """Decode base64url, tolerating missing or present padding and the standard alphabet."""
+    if not _B64URL.match(segment):
+        raise TokenFormatError("segment contains characters outside the base64url alphabet")
+    cleaned = segment.rstrip("=").replace("+", "-").replace("/", "_")
+    if len(cleaned) % 4 == 1:
+        raise TokenFormatError("segment has an impossible base64url length")
+    try:
+        return base64.urlsafe_b64decode(cleaned + "=" * (-len(cleaned) % 4))
+    except (binascii.Error, ValueError):  # pragma: no cover - guarded by the checks above
+        raise TokenFormatError("segment is not valid base64url") from None
+
+
+def _duplicate_detector(found: list[str]) -> Any:
+    def hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        seen: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in seen:
+                found.append(key)
+            seen[key] = value
+        return seen
+
+    return hook
+
+
+def _decode_json(raw: bytes, part: str, warnings: list[str]) -> Any:
+    duplicates: list[str] = []
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise TokenFormatError(f"{part} is not UTF-8 text") from None
+    try:
+        value = json.loads(text, object_pairs_hook=_duplicate_detector(duplicates))
+    except (ValueError, RecursionError):
+        raise TokenFormatError(f"{part} is not valid JSON") from None
+    if duplicates:
+        names = ", ".join(sorted(set(duplicates)))
+        warnings.append(f"{part} has duplicate member names ({names}); the last value is shown")
+    return value
+
+
+def _parse_header(segment: str, warnings: list[str]) -> dict[str, Any]:
+    if not segment:
+        raise TokenFormatError("header segment is empty")
+    header = _decode_json(b64url_decode(segment), "header", warnings)
+    if not isinstance(header, dict):
+        raise TokenFormatError("header is not a JSON object")
+    return header
+
+
+def _parse_payload(
+    segment: str, header: dict[str, Any], warnings: list[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    raw = b64url_decode(segment)
+    if header.get("b64") is False:
+        warnings.append("payload is not base64url encoded (RFC 7797 b64=false)")
+    if header.get("zip") is not None:
+        warnings.append("payload is compressed (zip header); shown as raw bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        warnings.append("payload is binary, not UTF-8 text")
+        return None, raw.hex()
+    stripped = text.strip()
+    if stripped.startswith("{"):
+        try:
+            value = _decode_json(raw, "payload", warnings)
+        except TokenFormatError:
+            warnings.append("payload looks like JSON but does not parse")
+            return None, text
+        if isinstance(value, dict):
+            return value, None
+    warnings.append("payload is not a JSON object; shown as text")
+    return None, text
+
+
+def parse_token(token: str, max_bytes: int) -> ParsedToken:
+    """Parse a compact JWS or JWE. Raises only :class:`TokenFormatError`."""
+    size = len(token.encode("utf-8", errors="replace"))
+    if size > max_bytes:
+        raise TokenFormatError(f"token is {size} bytes, above the configured limit of {max_bytes}")
+    if not token:
+        raise TokenFormatError("no token was supplied")
+    parts = token.split(".")
+    warnings: list[str] = []
+    if len(parts) == 5:
+        header = _parse_header(parts[0], warnings)
+        enc = header.get("enc", "unknown")
+        warnings.append(
+            f"payload is encrypted (JWE, alg {header.get('alg', 'unknown')}, enc {enc}); "
+            "only the protected header can be shown"
+        )
+        return ParsedToken(
+            kind="jwe",
+            header=header,
+            payload=None,
+            payload_text=None,
+            signature_present=bool(parts[4]),
+            warnings=warnings,
+        )
+    if len(parts) != 3:
+        raise TokenFormatError(
+            f"not a JWT: found {len(parts)} dot separated part(s), expected 3 (JWS) or 5 (JWE); "
+            "this may be an opaque access token, which only its issuer can inspect"
+        )
+    header = _parse_header(parts[0], warnings)
+    payload, payload_text = _parse_payload(parts[1], header, warnings)
+    alg = header.get("alg")
+    if not isinstance(alg, str):
+        warnings.append("header has no alg member")
+    elif alg.lower() == "none":
+        warnings.append("token is unsigned (alg none); anyone can forge it")
+    if parts[2]:
+        b64url_decode(parts[2])
+    elif not (isinstance(alg, str) and alg.lower() == "none"):
+        warnings.append("signature segment is empty")
+    crit = header.get("crit")
+    if crit is not None:
+        warnings.append(f"header declares critical extensions: {json.dumps(crit)}")
+    return ParsedToken(
+        kind="jws",
+        header=header,
+        payload=payload,
+        payload_text=payload_text,
+        signature_present=bool(parts[2]),
+        warnings=warnings,
+    )
