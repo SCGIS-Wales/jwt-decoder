@@ -426,6 +426,37 @@ def encode(
     click.echo(token)
 
 
+@cli.command("mcp")
+@click.option(
+    "--transport",
+    type=click.Choice(("stdio", "streamable-http")),
+    help="Transport (default from configuration).",
+)
+@click.option("--host", help="Loopback address for streamable-http.")
+@click.option("--port", type=click.IntRange(1, 65535), help="Port for streamable-http.")
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Configuration file to use.",
+)
+def mcp_command(
+    transport: str | None, host: str | None, port: int | None, config_path: Path | None
+) -> None:
+    """Run the MCP server exposing decode_jwt and verify_jwt."""
+    cfg = _load(config_path)
+    try:
+        from jwtscope.mcp_server import run_server
+    except ImportError:  # pragma: no cover - the module itself only imports the base install
+        raise KeyMaterialError('install the MCP extra: pip install "jwtscope[mcp]"') from None
+    run_server(
+        cfg,
+        transport or cfg["mcp"]["transport"],
+        host or cfg["mcp"]["host"],
+        port or cfg["mcp"]["port"],
+    )
+
+
 @cli.group("config")
 def config_group() -> None:
     """Show the effective configuration or its location."""
