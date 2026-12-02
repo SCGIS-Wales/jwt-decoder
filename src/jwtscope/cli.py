@@ -13,6 +13,7 @@ import yaml
 
 from jwtscope.config import (
     CONFIG_FILE_NAME,
+    SIGNING_ALGORITHMS,
     Config,
     default_config_dir,
     load_algorithm_glossary,
@@ -26,14 +27,17 @@ from jwtscope.constants import (
     EXIT_INTERRUPTED,
     EXIT_OK,
     EXIT_USAGE,
+    EXIT_VERIFY_FAILED,
     ROOT_OPTIONS,
 )
-from jwtscope.errors import JwtScopeError
+from jwtscope.errors import JwtScopeError, KeyMaterialError, VerificationError
 from jwtscope.inputs import read_token
 from jwtscope.log import configure_logging, get_logger
 from jwtscope.render import render_json, render_text, use_colour
 from jwtscope.report import Report, build_report, parse_timezone
 from jwtscope.tokens import ParsedToken, extract_token, parse_token
+
+SECRET_ENCODINGS = ("utf8", "base64", "base64url", "hex")
 
 COMPLETION_SHELLS = ("bash", "zsh", "fish")
 PROG_NAMES = ("jwtd", APP_NAME)
@@ -129,6 +133,7 @@ Common uses:
   jwtd <token>         decode the token given as an argument
   jwtd -c              decode the token on the clipboard
   jwtd verify <token> --jwks keys.json
+  jwtd encode --key private.pem --sub alice --exp 1h
 """
 
 
@@ -164,6 +169,261 @@ def decode(
     now = datetime.now(UTC)
     decoded = decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
     emit_report(decoded["report"], cfg, as_json=as_json, no_colour=no_colour)
+
+
+SIGNING_ALGORITHM_CHOICE = click.Choice(SIGNING_ALGORITHMS, case_sensitive=False)
+
+
+def _canonical_alg(name: str) -> str:
+    return next(a for a in SIGNING_ALGORITHMS if a.lower() == name.lower())
+
+
+@cli.command()
+@token_options
+@click.option(
+    "--key",
+    "key_file",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Public key, X.509 certificate or JWK (PEM, DER or JSON).",
+)
+@click.option(
+    "--jwks", "jwks_file", type=click.Path(path_type=Path, dir_okay=False), help="JWKS file."
+)
+@click.option("--secret-env", metavar="NAME", help="Environment variable holding an HMAC secret.")
+@click.option(
+    "--secret-file",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="File holding an HMAC secret.",
+)
+@click.option(
+    "--secret-encoding",
+    type=click.Choice(SECRET_ENCODINGS),
+    default="utf8",
+    show_default=True,
+    help="How the HMAC secret is encoded.",
+)
+@click.option(
+    "--alg",
+    "algs",
+    multiple=True,
+    type=SIGNING_ALGORITHM_CHOICE,
+    help="Permit only this algorithm (repeatable).",
+)
+@click.option("--aud", "audience", help="Require this audience.")
+@click.option("--iss", "issuer", help="Require this issuer.")
+@click.option("--leeway", type=click.IntRange(min=0), help="Clock skew allowance in seconds.")
+@click.option("--ignore-exp", is_flag=True, help="Do not require or check exp.")
+def verify(
+    token: str | None,
+    clipboard: bool,
+    as_json: bool,
+    tz_name: str | None,
+    no_colour: bool,
+    config_path: Path | None,
+    key_file: Path | None,
+    jwks_file: Path | None,
+    secret_env: str | None,
+    secret_file: Path | None,
+    secret_encoding: str,
+    algs: tuple[str, ...],
+    audience: str | None,
+    issuer: str | None,
+    leeway: int | None,
+    ignore_exp: bool,
+) -> int:
+    """Decode a token and verify its signature and time claims.
+
+    Supply exactly one of --key, --jwks, --secret-env or --secret-file. The
+    algorithm is chosen from the key type, never from the token alone.
+    """
+    sources = [s for s in (key_file, jwks_file, secret_env, secret_file) if s is not None]
+    if len(sources) != 1:
+        raise click.UsageError("supply exactly one of --key, --jwks, --secret-env, --secret-file")
+    cfg = _load(config_path)
+    now = datetime.now(UTC)
+    decoded = decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
+    report = decoded["report"]
+    vcfg = cfg["verify"]
+    allowed = list(vcfg["allowed_algorithms"])
+    if algs:
+        wanted = {_canonical_alg(a) for a in algs}
+        allowed = [a for a in allowed if a in wanted]
+        if not allowed:
+            raise click.UsageError("none of the --alg values is in verify.allowed_algorithms")
+    max_key = cfg["limits"]["max_key_file_bytes"]
+    from jwtscope import verify as verifier
+
+    verifier.require_jwt()
+    secret = verifier.load_hmac_secret(
+        secret_env, secret_file, os.environ, max_key, secret_encoding
+    )
+    if secret is not None:
+        key = secret
+    else:
+        keys = verifier.load_public_keys(key_file, jwks_file, max_key)
+        key = verifier.select_key(keys, decoded["parsed"]["header"])
+    if decoded["parsed"]["kind"] == "jwe":
+        raise VerificationError("token is encrypted (JWE); decrypt it before verifying")
+    try:
+        result = verifier.verify_token(
+            decoded["token"],
+            key,
+            allowed_algorithms=allowed,
+            audience=audience,
+            issuer=issuer,
+            leeway_seconds=vcfg["leeway_seconds"] if leeway is None else leeway,
+            require_exp=vcfg["require_exp"],
+            enforce_minimum_key_length=vcfg["enforce_minimum_key_length"],
+            ignore_exp=ignore_exp,
+        )
+    except VerificationError as exc:
+        emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
+        click.echo(f"Error: verification failed: {exc}", err=True)
+        return EXIT_VERIFY_FAILED
+    report["signature"] = {
+        "present": report["signature"]["present"],
+        "verified": True,
+        "detail": result["detail"],
+        "checks": result["checks"],
+    }
+    emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
+    return EXIT_OK
+
+
+@cli.command()
+@click.option(
+    "--alg",
+    type=SIGNING_ALGORITHM_CHOICE,
+    help="Signing algorithm (default from configuration).",
+)
+@click.option(
+    "--key",
+    "key_file",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Private key (PEM, DER or private JWK).",
+)
+@click.option("--key-password-env", metavar="NAME", help="Variable holding the key password.")
+@click.option("--secret-env", metavar="NAME", help="Environment variable holding an HMAC secret.")
+@click.option(
+    "--secret-file", type=click.Path(path_type=Path, dir_okay=False), help="HMAC secret file."
+)
+@click.option(
+    "--secret-encoding",
+    type=click.Choice(SECRET_ENCODINGS),
+    default="utf8",
+    show_default=True,
+    help="How the HMAC secret is encoded.",
+)
+@click.option("--payload", metavar="JSON|@FILE|-", help="Base claims object.")
+@click.option("--claim", "claims", multiple=True, metavar="NAME=VALUE", help="Set a claim.")
+@click.option("--header", "headers", multiple=True, metavar="NAME=VALUE", help="Set a header.")
+@click.option("--iss", help="Issuer claim.")
+@click.option("--sub", help="Subject claim.")
+@click.option("--aud", "audiences", multiple=True, help="Audience claim (repeatable).")
+@click.option("--jti", help="Token identifier claim.")
+@click.option("--kid", help="Key identifier header.")
+@click.option("--typ", help="Type header (default JWT).")
+@click.option("--exp", "lifetime", metavar="DURATION", help="Lifetime, for example 15m, 2h, 7d.")
+@click.option("--no-exp", is_flag=True, help="Do not add an exp claim.")
+@click.option("--nbf", "not_before", metavar="DURATION", help="Not valid until now + DURATION.")
+@click.option("--no-iat", is_flag=True, help="Do not add an iat claim.")
+@click.option(
+    "--config",
+    "config_path",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Configuration file to use.",
+)
+def encode(
+    alg: str | None,
+    key_file: Path | None,
+    key_password_env: str | None,
+    secret_env: str | None,
+    secret_file: Path | None,
+    secret_encoding: str,
+    payload: str | None,
+    claims: tuple[str, ...],
+    headers: tuple[str, ...],
+    iss: str | None,
+    sub: str | None,
+    audiences: tuple[str, ...],
+    jti: str | None,
+    kid: str | None,
+    typ: str | None,
+    lifetime: str | None,
+    no_exp: bool,
+    not_before: str | None,
+    no_iat: bool,
+    config_path: Path | None,
+) -> None:
+    """Sign a new token and print it.
+
+    Supply exactly one of --key, --secret-env or --secret-file. Secrets are
+    never accepted on the command line. Unsigned tokens cannot be produced.
+    """
+    sources = [s for s in (key_file, secret_env, secret_file) if s is not None]
+    if len(sources) != 1:
+        raise click.UsageError("supply exactly one of --key, --secret-env, --secret-file")
+    if no_exp and lifetime is not None:
+        raise click.UsageError("--exp and --no-exp cannot be combined")
+    cfg = _load(config_path)
+    from jwtscope import encode as encoder
+    from jwtscope import verify as verifier
+
+    verifier.require_jwt()
+    max_key = cfg["limits"]["max_key_file_bytes"]
+    if key_file is not None:
+        password = None
+        if key_password_env is not None:
+            value = os.environ.get(key_password_env)
+            if not value:
+                raise KeyMaterialError(f"environment variable {key_password_env} is not set")
+            password = value.encode("utf-8")
+        key = encoder.load_signing_key(key_file, max_key, password)
+    else:
+        secret = verifier.load_hmac_secret(
+            secret_env, secret_file, os.environ, max_key, secret_encoding
+        )
+        if secret is None:  # pragma: no cover - guarded by the source check above
+            raise click.UsageError("no signing key")
+        key = secret
+    algorithm = _canonical_alg(alg) if alg else None
+    if algorithm is None:
+        permitted = verifier.algorithms_for_key(key, list(SIGNING_ALGORITHMS))
+        default = cfg["encode"]["default_algorithm"]
+        algorithm = default if default in permitted else (permitted[0] if permitted else default)
+    stdin_text = sys.stdin.read(cfg["limits"]["max_token_bytes"]) if payload == "-" else None
+    base = encoder.load_payload(payload, stdin_text)
+    assignments = [encoder.parse_assignment(c) for c in claims]
+    for name, value in (("iss", iss), ("sub", sub), ("jti", jti)):
+        if value is not None:
+            assignments.append((name, value))
+    if audiences:
+        assignments.append(("aud", audiences[0] if len(audiences) == 1 else list(audiences)))
+    life = None if no_exp else encoder.parse_duration(lifetime) if lifetime else None
+    if life is None and not no_exp and lifetime is None:
+        life = cfg["encode"]["default_lifetime_seconds"] or None
+    header_values = dict(encoder.parse_assignment(h) for h in headers)
+    if kid is not None:
+        header_values["kid"] = kid
+    if typ is not None:
+        header_values["typ"] = typ
+    built = encoder.build_claims(
+        base,
+        assignments,
+        now=datetime.now(UTC),
+        lifetime_seconds=life,
+        not_before_seconds=encoder.parse_duration(not_before) if not_before else None,
+        issued_at=not no_iat,
+    )
+    token = encoder.sign_token(
+        built,
+        key,
+        algorithm,
+        allowed_algorithms=list(SIGNING_ALGORITHMS),
+        headers=header_values,
+        enforce_minimum_key_length=cfg["verify"]["enforce_minimum_key_length"],
+    )
+    click.echo(token)
 
 
 @cli.group("config")
