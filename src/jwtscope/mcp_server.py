@@ -18,11 +18,13 @@ from jwtscope.config import Config, load_algorithm_glossary
 from jwtscope.constants import APP_NAME
 from jwtscope.errors import JwtScopeError, KeyMaterialError, TokenFormatError
 from jwtscope.inputs import read_clipboard
-from jwtscope.report import Report, build_report, parse_timezone
+from jwtscope.redact import redact
+from jwtscope.report import Report, apply_verification, build_report, parse_timezone
 from jwtscope.tokens import extract_token, parse_token
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
+    from mcp.server.transport_security import TransportSecuritySettings
 
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
@@ -38,8 +40,9 @@ UNTRUSTED_NOTE: Final = (
 SERVER_INSTRUCTIONS: Final = (
     "jwtscope inspects JSON Web Tokens (JWS and JWE). decode_jwt shows header, claims, "
     "times and status without checking the signature. verify_jwt checks the signature "
-    "against an inline public key or JWKS and validates time claims, audience and issuer. "
-    + UNTRUSTED_NOTE
+    "against an inline public key or JWKS and validates time claims, audience and issuer; "
+    "when a check fails it still returns the report, with signature.verified false and the "
+    "reason in signature.detail. " + UNTRUSTED_NOTE
 )
 
 LOOPBACK_NAMES: Final = ("localhost", "localhost.localdomain", "ip6-localhost")
@@ -100,19 +103,13 @@ def verify_report(
         require_exp=vcfg["require_exp"],
         enforce_minimum_key_length=vcfg["enforce_minimum_key_length"],
     )
-    report["signature"] = {
-        "present": report["signature"]["present"],
-        "verified": True,
-        "detail": result["detail"],
-        "checks": result["checks"],
-    }
-    return report
+    return apply_verification(report, result)
 
 
 def _tool_error(exc: JwtScopeError) -> Exception:
     from mcp.server.mcpserver.exceptions import ToolError
 
-    return ToolError(str(exc))
+    return ToolError(redact(str(exc)))
 
 
 def build_server(cfg: Config) -> "MCPServer":
@@ -153,7 +150,9 @@ def build_server(cfg: Config) -> "MCPServer":
             "certificate) or a JWKS document, and validate exp, nbf and optionally aud and "
             "iss. Supply exactly one of jwks_json and public_key_pem. Symmetric keys are "
             "refused. Supports RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512 "
-            "and EdDSA (Ed25519, Ed448). " + UNTRUSTED_NOTE
+            "and EdDSA (Ed25519, Ed448). A failed check is not an error: the report comes "
+            "back with signature.verified false and the reason in signature.detail. "
+            + UNTRUSTED_NOTE
         ),
         annotations=annotations,
     )
@@ -191,7 +190,7 @@ def build_server(cfg: Config) -> "MCPServer":
         )
         def decode_jwt_from_clipboard() -> Report:
             try:
-                text = read_clipboard(sys.platform)
+                text = read_clipboard(sys.platform, cfg["limits"]["max_token_bytes"])
             except JwtScopeError as exc:
                 raise _tool_error(exc) from None
             try:
@@ -202,23 +201,51 @@ def build_server(cfg: Config) -> "MCPServer":
     return server
 
 
-def is_loopback(host: str) -> bool:
-    """Return True when ``host`` names the local machine only."""
+def loopback_host(host: str) -> str:
+    """Return ``host`` in canonical form, or refuse it when it is not a loopback address.
+
+    ``LOCALHOST``, ``[::1]`` and ``127.0.0.2`` all name this machine; canonical forms let
+    the DNS rebinding settings list the exact names clients will use.
+    """
     name = host.strip().strip("[]").lower()
     if name in LOOPBACK_NAMES:
-        return True
+        return "localhost"
     try:
-        return ipaddress.ip_address(name).is_loopback
+        address = ipaddress.ip_address(name)
     except ValueError:
-        return False
+        address = None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address is not None and address.is_loopback:
+        return str(address)
+    raise click.UsageError(f"refusing to listen on {host}: only loopback addresses are allowed")
+
+
+def transport_security_for(host: str, port: int) -> "TransportSecuritySettings":
+    """DNS rebinding protection that accepts only this server's own names and port."""
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    literal = f"[{host}]" if ":" in host else host
+    names = list(dict.fromkeys((literal, "localhost")))
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{name}:{port}" for name in names],
+        allowed_origins=[f"http://{name}:{port}" for name in names],
+    )
 
 
 def run_server(cfg: Config, transport: str, host: str, port: int) -> None:
     """Run the server on stdio, or on streamable HTTP bound to a loopback address."""
-    if transport == "streamable-http" and not is_loopback(host):
-        raise click.UsageError(f"refusing to listen on {host}: only loopback addresses are allowed")
-    server = build_server(cfg)
     if transport == "stdio":
-        server.run(transport="stdio")
-    else:  # pragma: no cover - long running network listener
-        server.run(transport="streamable-http", host=host, port=port, stateless_http=True)
+        build_server(cfg).run(transport="stdio")
+        return
+    bind = loopback_host(host)
+    security = transport_security_for(bind, port)
+    server = build_server(cfg)
+    server.run(
+        transport="streamable-http",
+        host=bind,
+        port=port,
+        stateless_http=True,
+        transport_security=security,
+    )

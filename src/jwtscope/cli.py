@@ -1,12 +1,17 @@
 """Command line interface."""
 
+import contextlib
+import difflib
+import io
 import os
+import re
 import shutil
 import sys
-from collections.abc import Sequence
+import traceback
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, Final, TypedDict
 
 import click
 import yaml
@@ -24,23 +29,41 @@ from jwtscope.config import (
 from jwtscope.constants import (
     APP_NAME,
     COMMANDS,
+    DEBUG_FLAG,
+    ENV_DEBUG,
+    EXIT_BROKEN_PIPE,
+    EXIT_INTERNAL,
     EXIT_INTERRUPTED,
     EXIT_OK,
-    EXIT_USAGE,
     EXIT_VERIFY_FAILED,
+    ISSUES_URL,
     ROOT_OPTIONS,
 )
-from jwtscope.errors import JwtScopeError, KeyMaterialError, VerificationError
-from jwtscope.inputs import read_token
+from jwtscope.errors import (
+    JwtScopeError,
+    KeyMaterialError,
+    OutputClosedError,
+    VerificationError,
+)
+from jwtscope.inputs import read_stream_bounded, read_token
 from jwtscope.log import configure_logging, get_logger
-from jwtscope.render import render_json, render_text, use_colour
-from jwtscope.report import Report, build_report, parse_timezone
+from jwtscope.redact import redact
+from jwtscope.render import (
+    configure_streams,
+    render_json,
+    render_text,
+    stream_is_utf8,
+    use_colour,
+)
+from jwtscope.report import Report, apply_verification, build_report, parse_timezone
 from jwtscope.tokens import ParsedToken, extract_token, parse_token
 
 SECRET_ENCODINGS = ("utf8", "base64", "base64url", "hex")
 
 COMPLETION_SHELLS = ("bash", "zsh", "fish")
 PROG_NAMES = ("jwtd", APP_NAME)
+HELP_WORD: Final = "help"
+_COMMAND_SHAPE: Final = re.compile(r"^[A-Za-z][A-Za-z-]{1,19}$")
 
 logger = get_logger("cli")
 
@@ -51,14 +74,70 @@ class Decoded(TypedDict):
     report: Report
 
 
+def split_debug(argv: Sequence[str]) -> tuple[list[str], bool]:
+    """Remove ``--debug`` from the arguments (up to any ``--``) and report whether it was there."""
+    args: list[str] = []
+    debug = False
+    for index, arg in enumerate(argv):
+        if arg == "--":
+            args.extend(argv[index:])
+            break
+        if arg == DEBUG_FLAG:
+            debug = True
+        else:
+            args.append(arg)
+    return args, debug
+
+
+def _options_with_values() -> frozenset[str]:
+    """Names of the ``decode`` options that take a value, such as ``--tz``."""
+    return frozenset(
+        name
+        for param in decode.params
+        if isinstance(param, click.Option) and not param.is_flag
+        for name in (*param.opts, *param.secondary_opts)
+    )
+
+
+def _first_word(args: Sequence[str]) -> str | None:
+    """Return the first argument that is neither an option nor an option's value."""
+    takes_value = _options_with_values()
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg == "-" or not arg.startswith("-"):
+            return arg
+        elif arg in takes_value:
+            skip = True
+    return None
+
+
+def unknown_command_message(word: str) -> str:
+    """Explain an unknown command, suggesting the closest one."""
+    close = difflib.get_close_matches(word.lower(), COMMANDS, n=1, cutoff=0.6)
+    if close:
+        return f"unknown command '{word}'; did you mean '{close[0]}'?"
+    return f"unknown command '{word}'; run 'jwtd --help' to list the commands"
+
+
 def normalize_argv(argv: Sequence[str]) -> list[str]:
-    """Insert ``decode`` when the first word is not a command, so ``jwtd <token>`` works."""
+    """Insert ``decode`` when the first word is a token, so ``jwtd <token>`` works.
+
+    A short word of letters is a mistyped command, never a token: it is refused with a
+    suggestion instead of being decoded. ``jwtd help [COMMAND]`` shows help.
+    """
     args = list(argv)
     if not args or all(a in ROOT_OPTIONS for a in args):
         return args
-    first = next((a for a in args if a == "-" or not a.startswith("-")), None)
+    first = _first_word(args)
     if first in COMMANDS:
         return args
+    if first == HELP_WORD and args[0] == HELP_WORD:
+        rest = [a for a in args[1:] if a in COMMANDS][:1]
+        return [*rest, "--help"]
+    if first is not None and _COMMAND_SHAPE.match(first):
+        raise click.UsageError(unknown_command_message(first))
     return ["decode", *args]
 
 
@@ -72,6 +151,8 @@ def decode_input(
     token_arg: str | None, *, clipboard: bool, cfg: Config, tz_name: str | None, now: datetime
 ) -> Decoded:
     """Read, extract, parse and report on a token. Shared by ``decode`` and ``verify``."""
+    if clipboard and token_arg is not None:
+        raise click.UsageError("give the token as an argument or use --clipboard, not both")
     tz = parse_timezone(tz_name or cfg["output"]["timezone"])
     max_bytes = cfg["limits"]["max_token_bytes"]
     raw = read_token(token_arg, clipboard=clipboard, stdin=sys.stdin, max_bytes=max_bytes)
@@ -88,16 +169,25 @@ def decode_input(
     return Decoded(token=token, parsed=parsed, report=report)
 
 
+def write_out(text: str, *, colour: bool | None = None, newline: bool = True) -> None:
+    """Write to standard output. A reader that went away (``| head``) is reported, not
+    swallowed: click itself would turn it into a silent exit status 0."""
+    try:
+        click.echo(text, color=colour, nl=newline)
+    except BrokenPipeError:
+        raise OutputClosedError("standard output was closed") from None
+
+
 def emit_report(report: Report, cfg: Config, *, as_json: bool, no_colour: bool) -> None:
     """Write the report to standard output in the selected format."""
     if as_json or cfg["output"]["format"] == "json":
-        click.echo(render_json(report))
+        write_out(render_json(report, ascii_only=not stream_is_utf8(sys.stdout)))
         return
     setting = "never" if no_colour else cfg["output"]["colour"]
     colour = use_colour(setting, isatty=sys.stdout.isatty(), env=os.environ)
     width = shutil.get_terminal_size((100, 24)).columns
     text = render_text(report, load_claim_glossary(cfg), colour=colour, width=width)
-    click.echo(text, color=colour)
+    write_out(text, colour=colour)
 
 
 def token_options(func: Any) -> Any:
@@ -134,6 +224,8 @@ Common uses:
   jwtd -c              decode the token on the clipboard
   jwtd verify <token> --jwks keys.json
   jwtd encode --key private.pem --sub alice --exp 1h
+
+Add --debug to any command to see the details of an unexpected error.
 """
 
 
@@ -265,29 +357,21 @@ def verify(
         key = verifier.select_key(keys, decoded["parsed"]["header"])
     if decoded["parsed"]["kind"] == "jwe":
         raise VerificationError("token is encrypted (JWE); decrypt it before verifying")
-    try:
-        result = verifier.verify_token(
-            decoded["token"],
-            key,
-            allowed_algorithms=allowed,
-            audience=audience,
-            issuer=issuer,
-            leeway_seconds=vcfg["leeway_seconds"] if leeway is None else leeway,
-            require_exp=vcfg["require_exp"],
-            enforce_minimum_key_length=vcfg["enforce_minimum_key_length"],
-            ignore_exp=ignore_exp,
-        )
-    except VerificationError as exc:
-        emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
-        click.echo(f"Error: verification failed: {exc}", err=True)
+    result = verifier.verify_token(
+        decoded["token"],
+        key,
+        allowed_algorithms=allowed,
+        audience=audience,
+        issuer=issuer,
+        leeway_seconds=vcfg["leeway_seconds"] if leeway is None else leeway,
+        require_exp=vcfg["require_exp"],
+        enforce_minimum_key_length=vcfg["enforce_minimum_key_length"],
+        ignore_exp=ignore_exp,
+    )
+    emit_report(apply_verification(report, result), cfg, as_json=as_json, no_colour=no_colour)
+    if not result["verified"]:
+        click.echo(redact(f"Error: verification failed: {result['detail']}"), err=True)
         return EXIT_VERIFY_FAILED
-    report["signature"] = {
-        "present": report["signature"]["present"],
-        "verified": True,
-        "detail": result["detail"],
-        "checks": result["checks"],
-    }
-    emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
     return EXIT_OK
 
 
@@ -395,8 +479,13 @@ def encode(
         permitted = verifier.algorithms_for_key(key, list(SIGNING_ALGORITHMS))
         default = cfg["encode"]["default_algorithm"]
         algorithm = default if default in permitted else (permitted[0] if permitted else default)
-    stdin_text = sys.stdin.read(cfg["limits"]["max_token_bytes"]) if payload == "-" else None
-    base = encoder.load_payload(payload, stdin_text)
+    max_payload = cfg["limits"]["max_token_bytes"]
+    stdin_text = (
+        read_stream_bounded(sys.stdin, max_payload, "payload on standard input")
+        if payload == "-"
+        else None
+    )
+    base = encoder.load_payload(payload, stdin_text, max_bytes=max_payload)
     assignments = [encoder.parse_assignment(c) for c in claims]
     for name, value in (("iss", iss), ("sub", sub), ("jti", jti)):
         if value is not None:
@@ -427,7 +516,7 @@ def encode(
         headers=header_values,
         enforce_minimum_key_length=cfg["verify"]["enforce_minimum_key_length"],
     )
-    click.echo(token)
+    write_out(token)
 
 
 @cli.command("mcp")
@@ -471,7 +560,7 @@ def config_group() -> None:
 def config_show(config_path: Path | None) -> None:
     """Print the effective configuration as YAML."""
     cfg = _load(config_path)
-    click.echo(yaml.safe_dump(dict(cfg), sort_keys=False, allow_unicode=True), nl=False)
+    write_out(yaml.safe_dump(dict(cfg), sort_keys=False, allow_unicode=True), newline=False)
 
 
 @config_group.command("path")
@@ -479,7 +568,7 @@ def config_path_command() -> None:
     """Print the location of the user configuration file."""
     path = user_config_path(os.environ) or default_config_dir() / CONFIG_FILE_NAME
     state = "exists" if path.is_file() else "not present"
-    click.echo(str(path))
+    write_out(str(path))
     click.echo(f"({state})", err=True)
 
 
@@ -494,23 +583,64 @@ def completion(shell: str) -> None:
         raise click.UsageError(f"unsupported shell {shell}")
     for name in PROG_NAMES:
         var = f"_{name.upper()}_COMPLETE"
-        click.echo(cls(cli, {}, name, var).source())
+        write_out(cls(cli, {}, name, var).source())
+
+
+def _show_click_error(exc: click.ClickException) -> None:
+    """Print a click error the way click does, with any token in it redacted."""
+    buffer = io.StringIO()
+    exc.show(file=buffer)
+    click.echo(redact(buffer.getvalue()), err=True, nl=False)
+
+
+def _discard_stdout() -> None:
+    """Point standard output at the null device so the flush at exit cannot fail again."""
+    with contextlib.suppress(OSError, ValueError, AttributeError):
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, sys.stdout.fileno())
+        os.close(null)
+
+
+def _report_internal_error(exc: Exception, *, debug: bool) -> None:
+    if debug:
+        click.echo(redact("".join(traceback.format_exception(exc))), err=True, nl=False)
+        hint = f"please report it at {ISSUES_URL}"
+    else:
+        hint = f"run again with {DEBUG_FLAG} (or {ENV_DEBUG}=1) to see the details"
+    click.echo(f"Error: internal error ({type(exc).__name__}); {hint}", err=True)
+
+
+def debug_requested(env: Mapping[str, str]) -> bool:
+    """Return True when the environment asks for tracebacks."""
+    return env.get(ENV_DEBUG, "").strip().lower() not in ("", "0", "false", "no")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the CLI and return a process exit code instead of exiting."""
-    args = normalize_argv(sys.argv[1:] if argv is None else argv)
+    """Run the CLI and return a process exit code instead of exiting.
+
+    Every failure ends here: messages are redacted, a closed output pipe exits quietly,
+    and an unexpected exception becomes one line unless ``--debug`` asks for more.
+    """
+    args, debug = split_debug(sys.argv[1:] if argv is None else argv)
+    debug = debug or debug_requested(os.environ)
+    configure_streams((sys.stdout, sys.stderr))
     try:
-        result = cli.main(args=args, prog_name="jwtd", standalone_mode=False)
-    except click.UsageError as exc:
-        exc.show()
-        return EXIT_USAGE
+        result = cli.main(args=normalize_argv(args), prog_name="jwtd", standalone_mode=False)
+    except click.ClickException as exc:
+        _show_click_error(exc)
+        return exc.exit_code
     except (click.Abort, KeyboardInterrupt):
         click.echo("Aborted.", err=True)
         return EXIT_INTERRUPTED
     except click.exceptions.Exit as exc:
         return exc.exit_code
+    except OutputClosedError:
+        _discard_stdout()
+        return EXIT_BROKEN_PIPE
     except JwtScopeError as exc:
-        click.echo(f"Error: {exc}", err=True)
+        click.echo(redact(f"Error: {exc}"), err=True)
         return exc.exit_code
+    except Exception as exc:
+        _report_internal_error(exc, debug=debug)
+        return EXIT_INTERNAL
     return result if isinstance(result, int) else EXIT_OK

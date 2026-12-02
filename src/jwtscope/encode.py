@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from jwtscope.errors import KeyMaterialError, TokenInputError
+from jwtscope.inputs import read_file_bounded
 from jwtscope.verify import (
     KeyEntry,
     algorithms_for_key,
@@ -50,17 +51,17 @@ def parse_assignment(text: str) -> tuple[str, Any]:
         return name, value
 
 
-def load_payload(source: str | None, stdin_text: str | None = None) -> dict[str, Any]:
+def load_payload(
+    source: str | None, stdin_text: str | None = None, *, max_bytes: int = 65536
+) -> dict[str, Any]:
     """Read a base claims object from JSON text, ``@file`` or ``-`` (standard input)."""
     if source is None:
         return {}
     if source == "-":
         text = stdin_text or ""
     elif source.startswith("@"):
-        try:
-            text = Path(source[1:]).read_text(encoding="utf-8")
-        except OSError as exc:
-            raise TokenInputError(f"cannot read payload file: {exc.strerror}") from None
+        data = read_file_bounded(Path(source[1:]), max_bytes, "payload")
+        text = data.decode("utf-8-sig", errors="replace")
     else:
         text = source
     try:

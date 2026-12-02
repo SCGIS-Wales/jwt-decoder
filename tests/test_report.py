@@ -33,6 +33,7 @@ def test_active_token(cfg: Config) -> None:
     assert report["times"]["exp"]["relative"] == "in 58 min"
     assert report["signature"] == {
         "present": True,
+        "state": "not_checked",
         "verified": False,
         "detail": "not checked",
         "checks": {},

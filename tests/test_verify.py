@@ -388,11 +388,97 @@ def test_verify_token_maps_errors(rsa_keys: KeyFiles) -> None:
         "require_exp": True,
         "enforce_minimum_key_length": True,
     }
-    with pytest.raises(VerificationError, match="header"):
-        verify_token("!!.!!.!!", key, **common)
+    unreadable = verify_token("!!.!!.!!", key, **common)
+    assert unreadable["verified"] is False
+    assert unreadable["checks"]["signature"] == "failed: token header cannot be read"
     bad_iat = sign({"exp": FUTURE, "iat": "x"}, rsa_keys.private, "RS256")
-    with pytest.raises(VerificationError, match="iat"):
-        verify_token(bad_iat, key, **common)
+    result = verify_token(bad_iat, key, **common)
+    assert result["detail"] == "iat claim is not a valid time"
+    assert result["checks"]["signature"] == "ok"
+    assert result["checks"]["iat"] == "failed: iat claim is not a valid time"
     head, body, _ = sign({"exp": FUTURE}, rsa_keys.private, "RS256").split(".")
-    with pytest.raises(VerificationError):
-        verify_token(f"{head}.{body}.@@@", key, **common)
+    assert verify_token(f"{head}.{body}.@@@", key, **common)["verified"] is False
+
+
+def test_verification_error_names_the_failed_check() -> None:
+    assert VerificationError("token expired", check="exp").check == "exp"
+    assert VerificationError("signature does not match").check == "signature"
+
+
+@pytest.mark.parametrize(
+    ("payload", "options", "check", "reason"),
+    [
+        ({"exp": 1}, {}, "exp", "token expired"),
+        ({"exp": FUTURE, "nbf": FUTURE}, {}, "nbf", "token not yet valid"),
+        ({"exp": FUTURE, "aud": "a"}, {"audience": "b"}, "aud", "audience mismatch"),
+        ({"exp": FUTURE}, {"audience": "b"}, "aud", "required claim aud is missing"),
+        ({"exp": FUTURE, "iss": "a"}, {"issuer": "b"}, "iss", "issuer mismatch"),
+        ({"sub": "x"}, {}, "exp", "required claim exp is missing"),
+    ],
+)
+def test_failed_claims_come_back_as_data(
+    rsa_keys: KeyFiles, payload: dict[str, Any], options: dict[str, Any], check: str, reason: str
+) -> None:
+    key = load_public_keys(rsa_keys.public_pem, None, 1 << 20)[0]
+    common: dict[str, Any] = {
+        "allowed_algorithms": ["RS256"],
+        "audience": None,
+        "issuer": None,
+        "leeway_seconds": 0,
+        "require_exp": True,
+        "enforce_minimum_key_length": True,
+    }
+    result = verify_token(sign(payload, rsa_keys.private, "RS256"), key, **{**common, **options})
+    assert result == {
+        "verified": False,
+        "detail": reason,
+        "checks": {
+            **dict.fromkeys(("signature", "exp", "nbf", "iat", "aud", "iss"), "not checked"),
+            "signature": "ok",
+            check: f"failed: {reason}",
+        },
+    }
+
+
+def test_wrong_signature_comes_back_as_data(rsa_keys: KeyFiles, other_rsa_keys: KeyFiles) -> None:
+    key = load_public_keys(rsa_keys.public_pem, None, 1 << 20)[0]
+    token = sign({"exp": FUTURE}, other_rsa_keys.private, "RS256")
+    result = verify_token(
+        token,
+        key,
+        allowed_algorithms=["RS256"],
+        audience=None,
+        issuer=None,
+        leeway_seconds=0,
+        require_exp=True,
+        enforce_minimum_key_length=True,
+    )
+    assert result["verified"] is False
+    assert result["checks"]["signature"] == "failed: signature does not match"
+    assert result["checks"]["exp"] == "not checked"
+
+
+def test_failed_verification_json_carries_the_reason(
+    rsa_keys: KeyFiles, other_rsa_keys: KeyFiles, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = sign({"sub": "alice", "exp": FUTURE}, other_rsa_keys.private, "RS256")
+    argv = ["verify", "--json", token, "--key", str(rsa_keys.public_pem)]
+    assert main(argv) == EXIT_VERIFY_FAILED
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["claims"]["sub"] == "alice"
+    assert report["signature"]["state"] == "failed"
+    assert report["signature"]["verified"] is False
+    assert report["signature"]["detail"] == "signature does not match"
+    assert report["signature"]["checks"]["signature"] == "failed: signature does not match"
+    assert "verification failed: signature does not match" in captured.err
+
+
+def test_failed_verification_text_banner(
+    rsa_keys: KeyFiles, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = sign({"sub": "alice", "exp": 1}, rsa_keys.private, "RS256")
+    assert main(["verify", token, "--key", str(rsa_keys.public_pem)]) == EXIT_VERIFY_FAILED
+    out = capsys.readouterr().out
+    assert "verification FAILED: token expired" in out
+    assert "failed: token expired" in out
