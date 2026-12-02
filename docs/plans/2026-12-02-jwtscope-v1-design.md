@@ -313,7 +313,7 @@ you merge it  → tag vX.Y.Z and GitHub release → full test suite on the tag �
 
 ### 7.3 Release (`release.yml`)
 
-* On push to `main`, `release-please` (release type `python`, bootstrap SHA `e4f4849` so the Rust history is ignored, first release forced to 1.0.0) maintains the release pull request. It updates `pyproject.toml`, `CHANGELOG.md` and the project's own entry in `uv.lock`, so `uv sync --locked` stays valid.
+* On push to `main`, `release-please` (release type `python`, bootstrap SHA `e4f4849` so the Rust history is ignored; the breaking phase 3 change takes the first published release from 0.1.0 to 1.0.0) maintains the release pull request. It updates `pyproject.toml`, `CHANGELOG.md` and the project's own entry in `uv.lock`, so `uv sync --locked` stays valid.
 * It authenticates with a GitHub App token, because pull requests opened with `GITHUB_TOKEN` do not trigger CI. If the App is not configured yet the job skips itself rather than failing.
 * When the release pull request merges: reuse `ci.yml` against the tag, then build once, then publish with `pypa/gh-action-pypi-publish` from environment `pypi` using trusted publishing, then upload the assets with `gh release upload --clobber`. Jobs are idempotent, so a failed run is fixed by rerunning the failed jobs.
 * The workflow file name `release.yml` and environment `pypi` are what the PyPI trusted publisher must be registered with.
@@ -333,8 +333,8 @@ Delete branch `legacy/rust` (keep tag `rust-6.2.0`), and update README, CHANGELO
 These cannot be done from this session (the environments API is blocked here, and PyPI needs your login):
 
 1. **PyPI:** add a pending trusted publisher: project `jwtscope`, owner `SCGIS-Wales`, repository `jwt-decoder`, workflow `release.yml`, environment `pypi`.
-2. **GitHub environment:** create `pypi`, restricted to `main` and tags `v*`.
-3. **GitHub App for release-please:** permissions contents and pull requests (read and write), installed on this repository; save its ID as Actions variable `RELEASE_APP_ID` and its private key as secret `RELEASE_APP_PRIVATE_KEY`. A fine grained personal access token in secret `RELEASE_TOKEN` also works.
+2. **GitHub environment:** create `pypi`, restricted to `main` (the release workflow runs on pushes to `main`).
+3. **GitHub App for release-please:** permissions contents, pull requests and issues (read and write), installed on this repository; save its client ID as Actions variable `RELEASE_APP_CLIENT_ID` and its private key as secret `RELEASE_APP_PRIVATE_KEY`. A fine grained personal access token in secret `RELEASE_TOKEN` also works.
 4. **Repository settings:** allow auto merge, and protect `main` (pull requests required, the CI checks above required, no force pushes). I will apply these through the API after phase 1 if the proxy permits; otherwise they stay here as manual steps.
 
 ## 8. Delivery: branch and pull requests

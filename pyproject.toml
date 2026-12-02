@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatchling>=1.33.0"]
+requires = ["hatchling==1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -55,7 +55,19 @@ dev = [
 packages = ["src/jwtscope"]
 
 [tool.hatch.build.targets.sdist]
-include = ["src/jwtscope", "tests", "README.md", "LICENSE.md", "CHANGELOG.md", "SECURITY.md"]
+include = [
+    "src/jwtscope",
+    "tests",
+    "scripts",
+    "README.md",
+    "LICENSE.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "RELEASING.md",
+    "release-please-config.json",
+    ".release-please-manifest.json",
+    "uv.lock",
+]
 
 [tool.ruff]
 line-length = 100
@@ -68,6 +80,7 @@ select = ["E", "F", "I", "B", "UP", "S", "SIM", "PTH", "RUF"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S104", "S105", "S106", "S603", "S606"]
+"scripts/**" = ["S603"]
 
 [tool.mypy]
 strict = true
@@ -85,7 +98,7 @@ addopts = "-ra"
 [tool.coverage.run]
 source = ["jwtscope"]
 omit = ["*/jwtscope/__main__.py"]
-branch = false
+branch = true
 
 [tool.coverage.report]
 show_missing = true

@@ -4,11 +4,12 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-## [0.1.0] - 2026-12-02
+## [0.1.0] - 2026-12-02 (not published)
 
-First release of `jwtscope`, a Python rewrite of the Rust `jwt-cli` 6.2.0 that this
-repository was forked from. The Rust code remains on branch `legacy/rust` and tag
-`rust-6.2.0`.
+First version of `jwtscope`, a Python rewrite of the Rust `jwt-cli` 6.2.0 that this
+repository was forked from. It was never published to PyPI. The Rust code is kept at
+tag `rust-6.2.0` for reference only: it is unsupported and its crates have published
+security advisories.
 
 ### Added
 
@@ -50,4 +51,3 @@ repository was forked from. The Rust code remains on branch `legacy/rust` and ta
 
 - The Rust implementation, Travis CI and AppVeyor configuration.
 
-[0.1.0]: https://github.com/SCGIS-Wales/jwt-decoder/releases/tag/v0.1.0
