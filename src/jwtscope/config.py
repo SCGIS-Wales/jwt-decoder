@@ -16,25 +16,14 @@ import yaml
 
 from jwtscope.constants import APP_NAME, ENV_CONFIG_PATH
 from jwtscope.errors import ConfigError
+from jwtscope.keys import ALL_KEY_MANAGEMENT, ALL_SIGNING, CONTENT_KEY_BYTES
 
 CONFIG_FILE_NAME: Final = "config.yaml"
 
-SIGNING_ALGORITHMS: Final = (
-    "HS256",
-    "HS384",
-    "HS512",
-    "RS256",
-    "RS384",
-    "RS512",
-    "PS256",
-    "PS384",
-    "PS512",
-    "ES256",
-    "ES256K",
-    "ES384",
-    "ES512",
-    "EdDSA",
-)
+SIGNING_ALGORITHMS: Final = ALL_SIGNING
+RSA1_5: Final = "RSA1_5"
+KEY_MANAGEMENT_ALGORITHMS: Final = tuple(a for a in ALL_KEY_MANAGEMENT if a != RSA1_5)
+CONTENT_ALGORITHMS: Final = tuple(CONTENT_KEY_BYTES)
 
 _FORMATS: Final = ("text", "json")
 _COLOURS: Final = ("auto", "always", "never")
@@ -62,9 +51,17 @@ class VerifyConfig(TypedDict):
     allowed_algorithms: list[str]
 
 
+class JweConfig(TypedDict):
+    allowed_key_algorithms: list[str]
+    allowed_content_algorithms: list[str]
+    allow_rsa1_5_decrypt: bool
+
+
 class EncodeConfig(TypedDict):
     default_algorithm: str
     default_lifetime_seconds: int
+    default_key_algorithm: str
+    default_content_algorithm: str
 
 
 class McpConfig(TypedDict):
@@ -83,6 +80,7 @@ class Config(TypedDict):
     limits: LimitsConfig
     time_claims: list[str]
     verify: VerifyConfig
+    jwe: JweConfig
     encode: EncodeConfig
     mcp: McpConfig
     logging: LoggingConfig
@@ -163,18 +161,32 @@ def _check_limits(section: Mapping[str, Any]) -> None:
         )
 
 
-def _check_algorithms(values: object, where: str) -> None:
+def _check_names(values: object, where: str, supported: tuple[str, ...]) -> None:
     _expect(isinstance(values, list) and bool(values), f"{where} must be a non-empty list")
-    for alg in cast(list[object], values):
+    for name in cast(list[object], values):
         _expect(
-            not (isinstance(alg, str) and alg.lower() == "none"),
+            name in supported,
+            f"{where} contains unsupported algorithm {name!r}; supported: {', '.join(supported)}",
+        )
+
+
+def _check_algorithms(values: object, where: str) -> None:
+    if isinstance(values, list):
+        _expect(
+            not any(isinstance(a, str) and a.lower() == "none" for a in values),
             f"{where} may not contain none: unsigned tokens can never be accepted",
         )
+    _check_names(values, where, SIGNING_ALGORITHMS)
+
+
+def _check_key_algorithms(values: object, where: str) -> None:
+    if isinstance(values, list):
         _expect(
-            alg in SIGNING_ALGORITHMS,
-            f"{where} contains unsupported algorithm {alg!r}; "
-            f"supported: {', '.join(SIGNING_ALGORITHMS)}",
+            RSA1_5 not in values,
+            f"{where} may not contain RSA1_5: it is never used to encrypt; "
+            "jwe.allow_rsa1_5_decrypt controls decryption",
         )
+    _check_names(values, where, KEY_MANAGEMENT_ALGORITHMS)
 
 
 def _check_verify(section: Mapping[str, Any]) -> None:
@@ -185,10 +197,27 @@ def _check_verify(section: Mapping[str, Any]) -> None:
     _check_algorithms(section["allowed_algorithms"], "verify.allowed_algorithms")
 
 
+def _check_jwe(section: Mapping[str, Any]) -> None:
+    _check_key_algorithms(section["allowed_key_algorithms"], "jwe.allowed_key_algorithms")
+    _check_names(
+        section["allowed_content_algorithms"], "jwe.allowed_content_algorithms", CONTENT_ALGORITHMS
+    )
+    _expect(
+        isinstance(section["allow_rsa1_5_decrypt"], bool),
+        "jwe.allow_rsa1_5_decrypt must be true or false",
+    )
+
+
 def _check_encode(section: Mapping[str, Any]) -> None:
     _check_algorithms([section["default_algorithm"]], "encode.default_algorithm")
     life = section["default_lifetime_seconds"]
     _expect(_is_int(life) and life >= 0, "encode.default_lifetime_seconds must be zero or more")
+    _check_key_algorithms([section["default_key_algorithm"]], "encode.default_key_algorithm")
+    _check_names(
+        [section["default_content_algorithm"]],
+        "encode.default_content_algorithm",
+        CONTENT_ALGORITHMS,
+    )
 
 
 def _check_mcp(section: Mapping[str, Any]) -> None:
@@ -232,6 +261,7 @@ _SECTION_CHECKS: Final[dict[str, Callable[[Any], None]]] = {
     "limits": _check_limits,
     "time_claims": _check_time_claims,
     "verify": _check_verify,
+    "jwe": _check_jwe,
     "encode": _check_encode,
     "mcp": _check_mcp,
     "logging": _check_logging,

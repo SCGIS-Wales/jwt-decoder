@@ -66,9 +66,9 @@ def test_unknown_word_points_at_help(capsys: pytest.CaptureFixture[str]) -> None
 
 def test_help_word_shows_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["help"]) == EXIT_OK
-    assert "Decode, inspect and verify" in capsys.readouterr().out
+    assert "Decode, inspect, verify and decrypt" in capsys.readouterr().out
     assert main(["help", "verify"]) == EXIT_OK
-    assert "verify its signature" in capsys.readouterr().out
+    assert "Verify a token's signature and claims" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -101,7 +101,7 @@ def _explode(token: str) -> None:
 def test_unexpected_error_is_one_line_without_debug(
     token: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("jwtscope.cli.decode_input", _explode(token))
+    monkeypatch.setattr("jwtscope.cli_common.decode_input", _explode(token))
     assert main([token]) == EXIT_INTERNAL
     err = capsys.readouterr().err
     assert err.strip().splitlines() == [
@@ -114,7 +114,7 @@ def test_unexpected_error_is_one_line_without_debug(
 def test_debug_shows_a_redacted_traceback(
     switch: str, token: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("jwtscope.cli.decode_input", _explode(token))
+    monkeypatch.setattr("jwtscope.cli_common.decode_input", _explode(token))
     if switch == "flag":
         argv = ["--debug", token]
     else:
@@ -134,7 +134,7 @@ def test_tool_errors_are_redacted(
     def refuse(*args: object, **kwargs: object) -> None:
         raise TokenFormatError(f"cannot use {token}")
 
-    monkeypatch.setattr("jwtscope.cli.decode_input", refuse)
+    monkeypatch.setattr("jwtscope.cli_common.decode_input", refuse)
     assert main([token]) == 1
     err = capsys.readouterr().err
     assert err.strip() == f"Error: cannot use {REDACTED}"

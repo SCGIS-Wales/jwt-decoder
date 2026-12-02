@@ -1,6 +1,6 @@
 # jwtscope
 
-Decode, inspect, verify and sign JSON Web Tokens from the command line, or let an AI agent inspect them through MCP.
+Decode, inspect, verify, sign, encrypt and decrypt JSON Web Tokens from the command line, or let an AI agent inspect them through MCP.
 
 ```text
 $ jwtd
@@ -32,13 +32,14 @@ Status
 uv tool install jwtscope
 # Or install with pip into the current environment
 pip install jwtscope
-# Add signature verification and signing (PyJWT and cryptography)
-pip install "jwtscope[verify]"
-# Add the MCP server as well (includes verify)
+# Add verification, signing, encryption and decryption (joserfc and cryptography)
+pip install "jwtscope[crypto]"
+# Add the MCP server as well (includes crypto)
 pip install "jwtscope[mcp]"
 ```
 
 The base install depends only on click and PyYAML. Python 3.13 or later is required.
+`jwtscope[verify]` remains as another name for `jwtscope[crypto]`.
 
 ## Supported algorithms
 
@@ -46,9 +47,13 @@ The base install depends only on click and PyYAML. Python 3.13 or later is requi
 |---|---|
 | Decode and describe (JWS) | Every registered JWS algorithm: HS256/384/512, RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512, EdDSA, Ed25519, Ed448, ML-DSA-44/65/87; unregistered values are flagged |
 | Decode and describe (JWE) | RSA1_5, RSA-OAEP, RSA-OAEP-256/384/512, A128KW/A192KW/A256KW, dir, ECDH-ES (+A128KW/A192KW/A256KW), A128GCMKW/A192GCMKW/A256GCMKW, PBES2-HS256+A128KW/HS384+A192KW/HS512+A256KW; enc A128CBC-HS256, A192CBC-HS384, A256CBC-HS512, A128GCM, A192GCM, A256GCM |
-| Verify and sign | HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256 (P-256), ES256K (secp256k1), ES384 (P-384), ES512 (P-521), EdDSA (Ed25519 and Ed448) |
+| Verify and sign | HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256 (P-256), ES256K (secp256k1), ES384 (P-384), ES512 (P-521), EdDSA (Ed25519 and Ed448), Ed25519 and Ed448 (RFC 9864), ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204 post quantum signatures, RFC 9964 AKP keys) |
+| Encrypt and decrypt | Key management RSA-OAEP, RSA-OAEP-256/384/512, ECDH-ES and ECDH-ES+A128KW/A192KW/A256KW (P-256, P-384, P-521, X25519, X448), A128KW/A192KW/A256KW, A128GCMKW/A192GCMKW/A256GCMKW, dir, PBES2-HS256+A128KW/HS384+A192KW/HS512+A256KW; content A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512 |
+| Decrypt only | RSA1_5, with a warning (switch it off with `jwe.allow_rsa1_5_decrypt: false`); compressed content (`zip: DEF`) |
 
-`none` can never be verified or signed. JWE payloads are recognized but not decrypted.
+`none` can never be verified or signed. jwtscope never encrypts with RSA1_5 and never
+compresses what it encrypts. The tests replay the published examples of RFC 7520, RFC 8037
+and RFC 9964, and exchange tokens with PyJWT and jwcrypto in both directions.
 
 ## Decode a token
 
@@ -90,16 +95,43 @@ JWT_SECRET=... jwtd verify "$TOKEN" --secret-env JWT_SECRET
 jwtd verify "$TOKEN" --secret-file secret.b64 --secret-encoding base64
 ```
 
-Supply exactly one of `--key`, `--jwks`, `--secret-env` or `--secret-file`. Other options:
-`--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG` (repeatable; narrows the allow
-list), `--aud`, `--iss`, `--leeway SECONDS` (default 0), `--ignore-exp`, plus every `decode`
-option. The algorithm is derived from the key type, so a token cannot choose HS256 against
-an RSA key. On failure the report is still printed, headed "verification FAILED" with the
+Give keys with `--key` and `--jwks` (both repeatable, and they combine), or an HMAC secret
+with `--secret-env` or `--secret-file`. The key is chosen by the token's `kid`, then `x5t`,
+then `x5t#S256`, so an AD FS signing certificate rollover works when both certificates are
+given. Other options: `--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG`
+(repeatable; narrows the allow list), `--aud` and `--iss` (repeatable; one match is enough),
+`--leeway SECONDS` (default 0), `--ignore-exp`, `--decrypt-key FILE` (repeatable) and
+`--decrypt-password-env NAME` for encrypted tokens, plus every `decode` option. The algorithm
+is derived from the key type, so a token cannot choose HS256 against an RSA key. Verification
+takes public keys and certificates only: a file holding a private key is refused. On failure the report is still printed, headed "verification FAILED" with the
 reason, and the exit code is 3. In `--json` output `signature.state` is `verified`,
 `failed` or `not_checked`, `signature.detail` holds the reason, and `signature.checks`
 marks the check that failed, for example `"exp": "failed: token expired"`.
 
-## Sign a token
+## Decrypt a token
+
+```bash
+# Decrypt with a private key (PEM, DER or private JWK); the report shows both layers
+jwtd decrypt "$TOKEN" --key private.pem
+# Decrypt with a shared key for dir, AES key wrap or AES GCM key wrap
+jwtd decrypt "$TOKEN" --secret-env JWE_KEY --secret-encoding base64url
+# Decrypt a password protected (PBES2) token
+JWE_PASSWORD=... jwtd decrypt "$TOKEN" --password-env JWE_PASSWORD
+# Decrypt, then verify the inner signature, in one step
+jwtd verify "$TOKEN" --decrypt-key private.pem --jwks jwks.json --aud api://orders
+```
+
+Options: `--key FILE` and `--jwks FILE` (repeatable; each suitable key is tried),
+`--key-password-env NAME`, `--secret-env NAME`, `--secret-file FILE`, `--secret-encoding`,
+`--password-env NAME`, plus every `decode` option. `Header` shows the outer JWE header,
+`Encryption` the algorithms and the key that worked, and `Inner header` the signed token's
+header when the content is a nested JWT; claims, times and status come from the decrypted
+content. `jwtd decrypt` never verifies the inner signature: use `jwtd verify --decrypt-key`
+for that. Content that is not a signed token is shown with the warning "token is encrypted
+but not signed" and can never pass `verify`, because anyone holding the recipient's public
+key could have made it. A wrong key exits with code 3 and names the reason.
+
+## Sign or encrypt a token
 
 ```bash
 # Sign with a private key; the algorithm defaults to one that suits the key
@@ -108,14 +140,24 @@ jwtd encode --key private.pem --sub alice --aud api://orders --exp 1h
 jwtd encode --key ec-p256k.pem --alg ES256K --payload @claims.json --claim roles='["admin"]' --kid k1
 # Sign with an HMAC secret from the environment (at least 32 bytes for HS256)
 jwtd encode --secret-env JWT_SECRET --alg HS512 --iss https://issuer.example --no-exp
+# Sign, then encrypt to a recipient's public key or certificate (a nested JWT)
+jwtd encode --key private.pem --sub alice --encrypt-to recipient.crt
+# Choose the key management and content algorithms, or encrypt with a password instead
+jwtd encode --key private.pem --encrypt-to recipient.pem --key-alg ECDH-ES+A256KW --enc A128GCM
+jwtd encode --key private.pem --encrypt-password-env JWE_PASSWORD
 ```
 
-Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK), `--key-password-env NAME`,
+Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK, ML-DSA AKP keys included),
+`--key-password-env NAME`,
 `--secret-env NAME`, `--secret-file FILE`, `--secret-encoding`, `--payload JSON|@FILE|-`,
 `--claim NAME=VALUE` and `--header NAME=VALUE` (values are read as JSON when they parse),
 `--iss`, `--sub`, `--aud` (repeatable), `--jti`, `--kid`, `--typ`, `--exp DURATION`
 (for example `15m`, `2h`, `7d`; default from configuration), `--no-exp`, `--nbf DURATION`,
-`--no-iat`, `--config FILE`. Signing is not available through MCP.
+`--no-iat`, `--encrypt-to FILE` (public key, certificate, public JWK or shared `oct` JWK),
+`--encrypt-password-env NAME`, `--key-alg ALG` (default `encode.default_key_algorithm` when the
+key suits it, otherwise the first suitable entry of `jwe.allowed_key_algorithms`), `--enc ENC`
+(default `encode.default_content_algorithm`), `--config FILE`. Signing and encryption are not
+available through MCP.
 
 ## Use from an AI agent
 
@@ -141,6 +183,8 @@ Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK), `--key-password-en
 Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem,
 audience, issuer, leeway_seconds)` and, when `mcp.allow_clipboard` is `true`,
 `decode_jwt_from_clipboard()`. All are read only and return the same report as `jwtd --json`.
+`verify_jwt` takes public keys only: a private key is refused, and symmetric (`oct`) members
+of a JWKS are skipped with a warning.
 A failed verification is not a tool error: `verify_jwt` returns the report with
 `signature.verified` false and the reason, so the agent can still explain the token.
 
@@ -172,10 +216,20 @@ verify:
   leeway_seconds: 0
   require_exp: true
   enforce_minimum_key_length: true
-  allowed_algorithms: [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, HS256, HS384, HS512]
+  allowed_algorithms: [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512,
+                       EdDSA, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87, HS256, HS384, HS512]
+jwe:
+  allowed_key_algorithms: [RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512, ECDH-ES,
+                           ECDH-ES+A128KW, ECDH-ES+A192KW, ECDH-ES+A256KW, A128KW, A192KW, A256KW,
+                           A128GCMKW, A192GCMKW, A256GCMKW, dir, PBES2-HS256+A128KW,
+                           PBES2-HS384+A192KW, PBES2-HS512+A256KW]
+  allowed_content_algorithms: [A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512]
+  allow_rsa1_5_decrypt: true  # decryption only; RSA1_5 is never used to encrypt
 encode:
   default_algorithm: RS256
   default_lifetime_seconds: 3600
+  default_key_algorithm: RSA-OAEP-256
+  default_content_algorithm: A256GCM
 mcp:
   transport: stdio        # stdio | streamable-http
   host: 127.0.0.1
@@ -195,7 +249,7 @@ claims: {}                # extra claim labels, for example dept: Department
 | 0 | Success |
 | 1 | Input is not a decodable token |
 | 2 | Usage error |
-| 3 | Verification failed |
+| 3 | Verification or decryption failed |
 | 4 | Key, configuration or input source error |
 | 70 | Internal error; run again with `--debug` for details |
 | 130 | Interrupted |

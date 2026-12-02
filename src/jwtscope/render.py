@@ -143,22 +143,39 @@ def _time_note(name: str, info: TimeInfo, label: str) -> str:
     return f"{info['iso']}  {label}, {relative}"
 
 
-def _banner(report: Report, colour: bool) -> str:
-    kind = "JWE" if report["kind"] == "jwe" else "JWT"
-    alg = report["algorithm"]["alg"] or "?"
-    if report["kind"] == "jwe":
-        enc = report["algorithm"]["enc"] or "?"
-        state = _style("payload is encrypted", colour, fg="yellow")
-        return f"{kind}  {alg} {enc}  {state}"
+def _signature_state(report: Report, colour: bool, unchecked: str) -> str:
     signature = report["signature"]
     if signature["verified"]:
         state = _style("signature VERIFIED", colour, fg="green", bold=True)
-        return f"{kind}  {alg}  {state} ({escape_control(signature['detail'])})"
+        return f"{state} ({escape_control(signature['detail'])})"
     if signature["state"] == "failed":
         state = _style("verification FAILED", colour, fg="red", bold=True)
-        return f"{kind}  {alg}  {state}: {escape_control(signature['detail'])}"
-    state = _style("signature NOT verified (decode only)", colour, fg="red", bold=True)
-    return f"{kind}  {alg}  {state}"
+        return f"{state}: {escape_control(signature['detail'])}"
+    return _style(unchecked, colour, fg="red", bold=True)
+
+
+def _banner(report: Report, colour: bool) -> str:
+    alg = escape_control(report["algorithm"]["alg"] or "?")
+    encryption = report["encryption"]
+    if encryption is None:
+        state = _signature_state(report, colour, "signature NOT verified (decode only)")
+        return f"JWT  {alg}  {state}"
+    algorithms = f"{alg} {escape_control(report['algorithm']['enc'] or '?')}"
+    if not encryption["decrypted"]:
+        return f"JWE  {algorithms}  {_style('payload is encrypted', colour, fg='yellow')}"
+    if report["inner"] is None:
+        unsigned = _style("NOT signed", colour, fg="red", bold=True)
+        return f"JWE  {algorithms}  decrypted, {unsigned}"
+    state = _signature_state(report, colour, "inner signature NOT verified")
+    return f"JWE  {algorithms}  decrypted, {state}"
+
+
+def _header_rows(header: Mapping[str, Any], description: str | None) -> list[tuple[str, str, str]]:
+    note = escape_control(description or "")
+    return [
+        (escape_control(k), escape_control(_scalar(v)), note if k == "alg" else "")
+        for k, v in header.items()
+    ]
 
 
 def _status_line(report: Report, colour: bool) -> str:
@@ -173,7 +190,7 @@ def _status_line(report: Report, colour: bool) -> str:
         text = f"{text} {relative}"
     elif state == "not_yet_valid" and "nbf" in report["times"]:
         text = f"{text}, valid from {report['times']['nbf']['relative']}"
-    elif state == "unknown" and report["kind"] == "jwe":
+    elif state == "unknown" and report["encryption"] and not report["encryption"]["decrypted"]:
         text = f"{text}, claims are encrypted"
     return INDENT + _style(text, colour, fg=_STATE_COLOUR[state], bold=True)
 
@@ -187,16 +204,23 @@ def render_text(report: Report, glossary: Mapping[str, str], *, colour: bool, wi
         out.append(_style(title, colour, bold=True))
 
     section("Header")
-    header_rows = [
-        (escape_control(k), escape_control(_scalar(v)), "") for k, v in report["header"].items()
-    ]
-    if report["algorithm"]["description"]:
-        header_rows = [
-            (k, v, escape_control(report["algorithm"]["description"] or "") if k == "alg" else "")
-            for k, v, _ in header_rows
-        ]
-    out.extend(_rows(header_rows, width, colour))
+    out.extend(
+        _rows(_header_rows(report["header"], report["algorithm"]["description"]), width, colour)
+    )
     out.append("")
+
+    encryption = report["encryption"]
+    if encryption is not None and encryption["decrypted"]:
+        section("Encryption")
+        out.extend(INDENT + line for line in _wrap(escape_control(encryption["detail"]), width - 2))
+        out.append("")
+
+    inner = report["inner"]
+    if inner is not None:
+        section("Inner header")
+        inner_rows = _header_rows(inner["header"], inner["algorithm"]["description"])
+        out.extend(_rows(inner_rows, width, colour))
+        out.append("")
 
     if report["claims"] is not None:
         section("Claims")

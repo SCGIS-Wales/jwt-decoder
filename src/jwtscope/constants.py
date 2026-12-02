@@ -18,5 +18,5 @@ ENV_DEBUG: Final = "JWTSCOPE_DEBUG"
 DEBUG_FLAG: Final = "--debug"
 ISSUES_URL: Final = "https://github.com/SCGIS-Wales/jwt-decoder/issues"
 
-COMMANDS: Final = ("decode", "verify", "encode", "mcp", "config", "completion")
+COMMANDS: Final = ("decode", "verify", "decrypt", "encode", "mcp", "config", "completion")
 ROOT_OPTIONS: Final = ("--help", "-h", "--version")

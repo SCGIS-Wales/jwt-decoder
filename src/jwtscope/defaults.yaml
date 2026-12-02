@@ -12,10 +12,20 @@ verify:
   require_exp: true
   enforce_minimum_key_length: true
   allowed_algorithms:
-    [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, HS256, HS384, HS512]
+    [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, Ed25519, Ed448,
+     ML-DSA-44, ML-DSA-65, ML-DSA-87, HS256, HS384, HS512]
+jwe:
+  allowed_key_algorithms:
+    [RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512, ECDH-ES, ECDH-ES+A128KW, ECDH-ES+A192KW,
+     ECDH-ES+A256KW, A128KW, A192KW, A256KW, A128GCMKW, A192GCMKW, A256GCMKW, dir,
+     PBES2-HS256+A128KW, PBES2-HS384+A192KW, PBES2-HS512+A256KW]
+  allowed_content_algorithms: [A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512]
+  allow_rsa1_5_decrypt: true   # accepted with a warning; never used to encrypt
 encode:
   default_algorithm: RS256
   default_lifetime_seconds: 3600
+  default_key_algorithm: RSA-OAEP-256
+  default_content_algorithm: A256GCM
 mcp:
   transport: stdio        # stdio | streamable-http
   host: 127.0.0.1

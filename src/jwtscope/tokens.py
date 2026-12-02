@@ -122,6 +122,11 @@ def _parse_payload(
         warnings.append("payload is not base64url encoded (RFC 7797 b64=false)")
     if header.get("zip") is not None:
         warnings.append("payload is compressed (zip header); shown as raw bytes")
+    return _parse_content(raw, warnings)
+
+
+def _parse_content(raw: bytes, warnings: list[str]) -> tuple[dict[str, Any] | None, str | None]:
+    """Read claims from payload bytes, or keep them as text or hex when they are not claims."""
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
@@ -189,5 +194,24 @@ def parse_token(token: str, max_bytes: int) -> ParsedToken:
         payload=payload,
         payload_text=payload_text,
         signature_present=bool(parts[2]),
+        warnings=warnings,
+    )
+
+
+def parse_plaintext(plaintext: bytes, max_bytes: int) -> ParsedToken:
+    """Parse the decrypted content of a JWE that carries claims instead of a signed token."""
+    if len(plaintext) > max_bytes:
+        raise TokenFormatError(
+            f"decrypted content is {len(plaintext)} bytes, above the configured limit of "
+            f"{max_bytes}"
+        )
+    warnings: list[str] = []
+    payload, payload_text = _parse_content(plaintext, warnings)
+    return ParsedToken(
+        kind="jwe",
+        header={},
+        payload=payload,
+        payload_text=payload_text,
+        signature_present=False,
         warnings=warnings,
     )

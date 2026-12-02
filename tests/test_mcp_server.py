@@ -85,15 +85,19 @@ async def test_verify_tool_with_jwks_and_failures(
             "verify_jwt", {"token": good, "jwks_json": jwks, "audience": "x", "leeway_seconds": 5}
         )
         assert ok.structured_content["signature"]["checks"]["aud"] == "ok"
+        assert ok.structured_content["signature"]["alg"] == "EdDSA"
+        assert ok.structured_content["signature"]["kid"] == "k3"
         bad = await client.call_tool(
             "verify_jwt", {"token": good, "jwks_json": jwks, "audience": "y"}
         )
         assert bad.is_error is False
         signature = bad.structured_content["signature"]
         assert signature["verified"] is False and signature["state"] == "failed"
-        assert signature["detail"] == "audience mismatch"
+        assert signature["detail"] == "audience mismatch: token is for 'x', expected 'y'"
         assert signature["checks"]["signature"] == "ok"
-        assert signature["checks"]["aud"] == "failed: audience mismatch"
+        assert signature["checks"]["aud"] == "failed: " + signature["detail"]
+        assert (signature["alg"], signature["kid"]) == ("EdDSA", "k3")
+        assert any("skipped key 1" in w for w in bad.structured_content["warnings"])
         assert bad.structured_content["claims"]["aud"] == "x"
         wrong = sign({"exp": FUTURE}, other_rsa_keys.private, "RS256", kid="k3")
         result = await client.call_tool("verify_jwt", {"token": wrong, "jwks_json": jwks})
@@ -115,6 +119,7 @@ async def test_verify_tool_refuses_symmetric_jwks(cfg: Config, token: str) -> No
     async with Client(build_server(cfg)) as client:
         result = await client.call_tool("verify_jwt", {"token": token, "jwks_json": jwks})
         assert result.is_error is True
+        assert "symmetric (oct) keys are not accepted here" in result.content[0].text
 
 
 @pytest.mark.anyio
@@ -270,3 +275,22 @@ def test_missing_extra_gives_install_hint(
     monkeypatch.setitem(sys.modules, "mcp.server", None)
     assert main(["mcp"]) == EXIT_INPUT_ERROR
     assert 'pip install "jwtscope[mcp]"' in capsys.readouterr().err
+
+
+def test_inline_keys_need_exactly_one_source_within_the_limit(
+    cfg: Config, rsa_keys: KeyFiles
+) -> None:
+    from jwtscope.errors import KeyMaterialError
+    from jwtscope.mcp_server import inline_keys
+
+    pem = rsa_keys.public_pem.read_text(encoding="utf-8")
+    with pytest.raises(
+        KeyMaterialError, match="supply exactly one of jwks_json and public_key_pem"
+    ):
+        inline_keys(cfg, None, None)
+    with pytest.raises(KeyMaterialError, match="supply exactly one"):
+        inline_keys(cfg, "{}", pem)
+    small = {**cfg, "limits": {**cfg["limits"], "max_key_file_bytes": 64}}
+    with pytest.raises(KeyMaterialError, match="above the configured limit of 64 bytes"):
+        inline_keys(small, None, pem)  # type: ignore[arg-type]
+    assert len(inline_keys(cfg, None, pem)["keys"]) == 1
