@@ -1,0 +1,39 @@
+JWT  RS256  signature NOT verified (decode only)
+
+Summary
+  Issuer       Microsoft Entra ID v2.0, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f
+  Token        access token, application permissions (no user) for api://orders
+  Client       3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718, client authentication: certificate
+  Granted      roles Orders.Read.All, Orders.Write
+  Lifetime     1 h, issued 1 min ago, expires in 59 min
+  Verify with  save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as
+               keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your
+               API>
+
+Header
+  typ  JWT
+  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
+  kid  entra-key-1
+  x5t  entra-key-1
+
+Claims
+  aud         api://orders                                      Audience
+  iss         https://login.microsoftonline.com/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/v2.0  Issuer
+  iat         1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
+  nbf         1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
+  exp         1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  aio         E2RgYPhpZ3l1cmVkU2Vzc2lvbkRhdGE=                  Session data (internal)
+  azp         3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Authorized party
+  azpacr      2  Client authentication method: certificate
+  idtyp       app  Token type (application or user): application only, no user
+  oid         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Object identifier
+  rh          0.ARoAQ29udG9zbw.                                 Refresh hint (internal)
+  roles       Orders.Read.All, Orders.Write                     Roles
+  sub         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Subject
+  tid         8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f              Tenant identifier
+  uti         c3VwZXJ1bmlxdWU                                   Token identifier (internal)
+  ver         2.0                                               Token version
+  costCentre  4711                                              custom claim
+
+Status
+  ACTIVE, expires in 59 min

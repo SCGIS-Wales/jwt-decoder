@@ -20,6 +20,9 @@ CLIPBOARD_COMMANDS: Final[Mapping[str, tuple[tuple[str, ...], ...]]] = {
 CLIPBOARD_TIMEOUT_SECONDS: Final = 5
 PROMPT: Final = "Paste token, then press Enter (input hidden): "
 _END_KEYS: Final = (b"\n", b"\r", b"\x04")
+_LINE_ENDS: Final = (b"\n", b"\r")
+PASTE_WINDOW_SECONDS: Final = 0.05
+FILE_PREFIX: Final = "@"
 _INTERRUPT: Final = b"\x03"
 _BACKSPACE: Final = (b"\x7f", b"\x08")
 
@@ -105,7 +108,17 @@ def read_clipboard(platform: str, max_bytes: int) -> str:
     raise TokenInputError(f"no clipboard command is available (tried {names})")
 
 
+def _pending(fd: int, timeout: float) -> bool:
+    """True when more input arrives on ``fd`` within ``timeout`` seconds."""
+    import select
+
+    readable, _, _ = select.select([fd], [], [], timeout)
+    return bool(readable)
+
+
 def _read_raw_posix(fd: int, max_bytes: int) -> str:
+    """Read a line without echo. A line break followed at once by more input is part of a
+    paste (a token wrapped across lines), so reading goes on until the input pauses."""
     import termios
 
     old = termios.tcgetattr(fd)
@@ -121,8 +134,12 @@ def _read_raw_posix(fd: int, max_bytes: int) -> str:
             chunk = os.read(fd, 4096)
             if not chunk:
                 break
-            for value in chunk:
+            for index, value in enumerate(chunk):
                 byte = bytes([value])
+                if byte in _LINE_ENDS and (
+                    index + 1 < len(chunk) or _pending(fd, PASTE_WINDOW_SECONDS)
+                ):
+                    continue
                 if byte in _END_KEYS:
                     done = True
                     break
@@ -161,13 +178,33 @@ def _isatty(stream: TextIO) -> bool:
         return False
 
 
+def _names_a_file(arg: str) -> bool:
+    """True when ``arg`` is the name of an existing file rather than a token."""
+    if len(arg) > 4096:
+        return False
+    try:
+        return Path(arg).is_file()
+    except (OSError, ValueError):
+        return False
+
+
+def read_token_file(arg: str, max_bytes: int) -> str:
+    """Read the token in the file named by ``@FILE``."""
+    data = read_file_bounded(Path(arg[len(FILE_PREFIX) :]), max_bytes, "token")
+    return data.decode("utf-8-sig", errors="replace")
+
+
 def read_token(arg: str | None, *, clipboard: bool, stdin: TextIO, max_bytes: int) -> str:
     """Return raw token text from the first available source.
 
-    Precedence: argument (other than ``-``), clipboard, standard input when ``-`` is
-    given or input is piped, then the hidden terminal prompt.
+    Precedence: argument (other than ``-``; ``@FILE`` reads a file), clipboard, standard
+    input when ``-`` is given or input is piped, then the hidden terminal prompt.
     """
-    if arg is not None and arg != "-":
+    if arg is not None and arg.startswith(FILE_PREFIX) and len(arg) > len(FILE_PREFIX):
+        text = read_token_file(arg, max_bytes)
+    elif arg is not None and arg != "-":
+        if _names_a_file(arg):
+            raise TokenInputError(f"{arg} is a file; to read the token in it, use @{arg}")
         text = arg
     elif clipboard:
         text = read_clipboard(sys.platform, max_bytes)

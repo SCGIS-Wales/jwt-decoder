@@ -6,7 +6,15 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from jwtscope.errors import TokenFormatError
-from jwtscope.tokens import b64url_decode, extract_token, parse_token
+from jwtscope.tokens import (
+    NumberRangeError,
+    b64url_decode,
+    extract_token,
+    loads_json,
+    parse_token,
+    prepare_token,
+    strip_invisible,
+)
 
 from .conftest import b64, make_token
 
@@ -163,3 +171,101 @@ def test_parse_plaintext_reads_claims_within_the_limit() -> None:
     assert parsed["signature_present"] is False
     with pytest.raises(TokenFormatError, match=r"decrypted content is 12 bytes, above .* of 8"):
         parse_plaintext(b'{"sub": "a"}', 8)
+
+
+# ---- strict JSON numbers, nesting and invisible characters ----
+
+DEEP = "[" * 100_000
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("NaN", "NaN is not a JSON number"),
+        ("[Infinity]", "Infinity is not a JSON number"),
+        ('{"exp": -Infinity}', "-Infinity is not a JSON number"),
+        ("1e400", "the number 1e400 is out of range"),
+    ],
+)
+def test_loads_json_refuses_numbers_json_cannot_hold(text: str, message: str) -> None:
+    with pytest.raises(NumberRangeError, match=message):
+        loads_json(text)
+
+
+def test_loads_json_keeps_big_integers_and_refuses_unclosed_nesting() -> None:
+    assert loads_json("[123456789012345678901234567890, 1.5]") == [
+        123456789012345678901234567890,
+        1.5,
+    ]
+    with pytest.raises(ValueError):
+        loads_json(DEEP)
+
+
+@pytest.mark.parametrize("levels", [101, 100_000])
+def test_loads_json_refuses_deep_nesting_whatever_the_stack(levels: int) -> None:
+    with pytest.raises(ValueError, match=r"nested too deeply \(more than 100 levels\)"):
+        loads_json("[" * levels + "]" * levels)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        loads_json('{"a":' * levels + "1" + "}" * levels)
+
+
+def test_loads_json_accepts_nesting_up_to_the_limit() -> None:
+    assert loads_json("[" * 100 + "]" * 100) is not None
+    value = loads_json('{"a":' * 99 + "[1]" + "}" * 99)
+    for _ in range(99):
+        value = value["a"]
+    assert value == [1]
+    assert loads_json('"[[["') == "[[["
+
+
+def test_loads_json_reports_a_recursion_error_as_too_deep(monkeypatch: pytest.MonkeyPatch) -> None:
+    def overflow(*args: object, **kwargs: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr("jwtscope.tokens.json.loads", overflow)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        loads_json("[]")
+
+
+def test_payload_with_a_non_finite_number_is_named() -> None:
+    token = make_token({"alg": "HS256"}, b'{"exp": NaN}')
+    parsed = parse_token(token, 65536)
+    assert parsed["payload"] is None
+    assert "payload looks like JSON but does not parse" in parsed["warnings"]
+    head = b64(b'{"alg": "HS256", "n": 1e999}')
+    with pytest.raises(TokenFormatError, match="header is not valid JSON: the number 1e999"):
+        parse_token(f"{head}.e30.", 65536)
+
+
+def test_deeply_nested_token_parts_are_refused_cleanly() -> None:
+    with pytest.raises(TokenFormatError, match="header is not valid JSON"):
+        parse_token(f"{b64(DEEP.encode())}.e30.", 10**7)
+    parsed = parse_token(make_token({"alg": "HS256"}, ('{"a":' + DEEP).encode()), 10**7)
+    assert parsed["payload"] is None
+
+
+def test_token_response_document_too_deep_is_left_alone() -> None:
+    raw = "{" + '"a":{' * 100_000
+    assert extract_token(raw) == raw
+
+
+@pytest.mark.parametrize(
+    ("raw", "clean", "removed"),
+    [
+        ("abc", "abc", 0),
+        ("a\u200bb\u00adc\ufeff", "abc", 3),
+        ("\u2060\u200c\u200d\u180e", "", 4),
+    ],
+)
+def test_strip_invisible(raw: str, clean: str, removed: int) -> None:
+    assert strip_invisible(raw) == (clean, removed)
+
+
+def test_prepare_token_reports_what_it_removed(token: str) -> None:
+    assert prepare_token(token) == (token, [])
+    bare, warnings = prepare_token("Bearer \u200b" + token + "\u200b")
+    assert bare == token
+    assert warnings == [
+        "removed 2 invisible characters (zero width spaces, soft hyphens or byte order "
+        "marks) that copying added to the token"
+    ]

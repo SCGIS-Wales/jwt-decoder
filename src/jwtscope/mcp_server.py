@@ -8,20 +8,27 @@ exposed to AI clients.
 import ipaddress
 import json
 import sys
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import click
 
 from jwtscope import __version__
-from jwtscope.config import Config, load_algorithm_glossary
+from jwtscope.config import Config, load_knowledge
 from jwtscope.constants import APP_NAME
-from jwtscope.errors import JwtScopeError, KeyMaterialError, TokenFormatError
+from jwtscope.errors import ConfigError, JwtScopeError, KeyMaterialError, TokenFormatError
 from jwtscope.inputs import read_clipboard
 from jwtscope.keys import KeySet
 from jwtscope.redact import redact
-from jwtscope.report import Report, apply_verification, build_report, parse_timezone
-from jwtscope.tokens import extract_token, parse_token
+from jwtscope.report import (
+    Report,
+    apply_verification,
+    build_report,
+    parse_timezone,
+    verification_notes,
+)
+from jwtscope.tokens import parse_token, prepare_token
 
 if TYPE_CHECKING:
     from mcp.server import MCPServer
@@ -65,11 +72,10 @@ def decode_report(token: str, timezone: str, cfg: Config) -> Report:
     max_bytes = cfg["limits"]["max_token_bytes"]
     if len(token.encode("utf-8", errors="replace")) > max_bytes * 2:
         raise TokenFormatError(f"input is above the configured limit of {max_bytes} bytes")
-    bare = extract_token(token)
+    bare, cleaning = prepare_token(token)
     parsed = parse_token(bare, max_bytes)
-    return build_report(
-        parsed, cfg, datetime.now(UTC), parse_timezone(timezone), load_algorithm_glossary()
-    )
+    parsed = {**parsed, "warnings": [*cleaning, *parsed["warnings"]]}
+    return build_report(parsed, cfg, datetime.now(UTC), parse_timezone(timezone))
 
 
 def inline_keys(cfg: Config, jwks_json: str | None, public_key_pem: str | None) -> KeySet:
@@ -97,6 +103,9 @@ def verify_report(
     audience: str | None,
     issuer: str | None,
     leeway_seconds: int | None,
+    tenant: str | None = None,
+    required_claims: Sequence[str] = (),
+    expected_claims: Mapping[str, Any] | None = None,
 ) -> Report:
     """Decode and verify ``token`` against inline public key material."""
     from jwtscope import verify as verifier
@@ -105,14 +114,20 @@ def verify_report(
     if report["kind"] == "jwe":
         raise KeyMaterialError("token is encrypted (JWE); it cannot be verified here")
     key_set = inline_keys(cfg, jwks_json, public_key_pem)
+    knowledge = load_knowledge(cfg)
+    try:
+        tenant_issuers = verifier.tenant_issuers([tenant] if tenant else [], knowledge["profiles"])
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
     options = verifier.options_from_config(
         cfg,
         audiences=[audience] if audience else [],
-        issuers=[issuer] if issuer else [],
+        issuers=[*([issuer] if issuer else []), *tenant_issuers],
         leeway_seconds=leeway_seconds,
+        required_claims=verifier.claim_requirements(cfg, required_claims, expected_claims),
     )
     result = verifier.verify_token(
-        extract_token(token),
+        prepare_token(token)[0],
         key_set["keys"],
         options,
         datetime.now(UTC),
@@ -120,7 +135,8 @@ def verify_report(
         max_bytes=cfg["limits"]["max_token_bytes"],
     )
     verified = apply_verification(report, result)
-    warnings = list(dict.fromkeys([*verified["warnings"], *key_set["warnings"]]))
+    notes = verification_notes(verified, knowledge)
+    warnings = list(dict.fromkeys([*verified["warnings"], *key_set["warnings"], *notes]))
     return {**verified, "warnings": warnings}
 
 
@@ -167,7 +183,11 @@ def build_server(cfg: Config) -> "MCPServer":
             "Verify a JWT signature with an inline public key (PEM public key or X.509 "
             "certificate) or a JWKS document, and validate exp, nbf and optionally aud and "
             "iss. Supply exactly one of jwks_json and public_key_pem. Symmetric keys are "
-            "refused. Supports RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512, "
+            "refused. tenant (a Microsoft Entra tenant ID) accepts that tenant's issuers; "
+            "pin it, or issuer, for Entra tokens, whose keys every tenant shares. "
+            "required_claims takes NAME, NAME=TEXT or NAME:=JSON entries; expected_claims "
+            "maps claim names to the exact JSON values they must have. Supports RS256/384/512, "
+            "PS256/384/512, ES256, ES256K, ES384, ES512, "
             "EdDSA, Ed25519, Ed448 and the post quantum ML-DSA-44, ML-DSA-65 and ML-DSA-87 "
             "(AKP keys). A failed check is not an error: the report comes "
             "back with signature.verified false and the reason in signature.detail. "
@@ -182,6 +202,9 @@ def build_server(cfg: Config) -> "MCPServer":
         audience: str | None = None,
         issuer: str | None = None,
         leeway_seconds: int | None = None,
+        tenant: str | None = None,
+        required_claims: list[str] | None = None,
+        expected_claims: dict[str, Any] | None = None,
     ) -> Report:
         try:
             return verify_report(
@@ -192,6 +215,9 @@ def build_server(cfg: Config) -> "MCPServer":
                 audience=audience,
                 issuer=issuer,
                 leeway_seconds=leeway_seconds,
+                tenant=tenant,
+                required_claims=required_claims or (),
+                expected_claims=expected_claims,
             )
         except JwtScopeError as exc:
             raise _tool_error(exc) from None

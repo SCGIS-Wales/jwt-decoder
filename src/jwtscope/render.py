@@ -5,7 +5,7 @@ import io
 import json
 import textwrap
 import unicodedata
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, TextIO
 
 import click
@@ -13,6 +13,8 @@ import click
 from jwtscope.report import Report, TimeInfo
 
 INDENT: Final = "  "
+CUSTOM_CLAIM: Final = "custom claim"
+TREE_DEPTH: Final = 4
 _STATE_TEXT: Final = {
     "active": "ACTIVE",
     "expired": "EXPIRED",
@@ -30,12 +32,16 @@ _STATE_COLOUR: Final = {
 _TIME_LABELS: Final = {"exp": "Expires", "nbf": "Not before"}
 _MIN_VALUE_WIDTH: Final = 20
 _MAX_ALIGNED_VALUE: Final = 48
+_MAX_KEY_WIDTH: Final = 24
+_MIN_TEXT: Final = 8
+_ESCAPED: Final = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
 
 
 def escape_control(text: str) -> str:
-    """Replace every Unicode control or format character with a ``\\uXXXX`` escape."""
+    """Replace every control, format, line or paragraph separator and lone surrogate
+    character with a ``\\uXXXX`` escape."""
     return "".join(
-        f"\\u{ord(ch):04x}" if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in text
+        f"\\u{ord(ch):04x}" if unicodedata.category(ch) in _ESCAPED else ch for ch in text
     )
 
 
@@ -76,71 +82,155 @@ def _style(text: str, colour: bool, **styles: Any) -> str:
     return click.style(text, **styles) if colour else text
 
 
-def _scalar(value: Any) -> str:
+def _is_scalar(value: Any) -> bool:
+    return value is None or isinstance(value, str | int | float | bool)
+
+
+def _plain(value: Any) -> str:
+    """Text as it is (``""`` when empty), anything else as compact JSON; always escaped."""
     if isinstance(value, str):
-        return value
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return " ".join(value)
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        return escape_control(value) if value else '""'
+    return escape_control(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def _wrap(text: str, width: int) -> list[str]:
-    width = max(width, 1)
+def _fill(text: str, width: int, first: str = "", rest: str = "") -> list[str]:
+    """Wrap ``text`` behind ``first`` and then ``rest``, breaking long words, losing nothing."""
+    lines = textwrap.wrap(
+        text,
+        width=max(width, 1),
+        initial_indent=first,
+        subsequent_indent=rest,
+        break_long_words=True,
+        break_on_hyphens=False,
+    )
+    return lines or [first.rstrip()]
+
+
+def _inline(items: Sequence[Any]) -> str | None:
+    """Scalars joined with commas, or None when a member is not a scalar or has a comma."""
+    if not all(_is_scalar(item) for item in items):
+        return None
+    texts = [_plain(item) for item in items]
+    return None if any("," in t for t in texts) else ", ".join(texts)
+
+
+def _labelled(label: str, text: str, width: int, indent: str) -> list[str]:
+    """``label text`` with a hanging indent; a label too long to share a line gets its own."""
+    first = f"{indent}{label} "
+    hang = indent + INDENT
+    if len(first) + _MIN_TEXT > width:
+        return _fill(label, width, indent, hang) + _fill(text, width, hang, hang)
+    return _fill(text, width, first, hang)
+
+
+def _tree(
+    value: Mapping[str, Any] | Sequence[Any], width: int, depth: int, indent: str
+) -> list[str]:
+    """Lines for an object (``name: value``) or a list (``- member``), nested to TREE_DEPTH."""
+    if isinstance(value, Mapping):
+        pairs = [(f"{escape_control(str(k))}:", v) for k, v in value.items()]
+    else:
+        pairs = [("-", v) for v in value]
     lines: list[str] = []
-    for paragraph in text.split("\n") or [""]:
-        wrapped = textwrap.wrap(
-            paragraph,
-            width=width,
-            break_long_words=True,
-            break_on_hyphens=False,
-            drop_whitespace=True,
-        )
-        lines.extend(wrapped or [""])
+    for label, item in pairs:
+        if not (isinstance(item, Mapping | list) and item and depth < TREE_DEPTH):
+            lines.extend(_labelled(label, _plain(item), width, indent))
+            continue
+        inline = _inline(item) if isinstance(item, list) else None
+        if inline is not None and len(indent) + len(label) + 1 + len(inline) <= width:
+            lines.append(f"{indent}{label} {inline}")
+            continue
+        nested = _tree(item, width, depth + 1, indent + INDENT)
+        if label == "-":
+            nested[0] = f"{indent}- {nested[0][len(indent) + len(INDENT) :]}"
+        else:
+            lines.extend(_fill(label, width, indent, indent + INDENT))
+        lines.extend(nested)
     return lines
 
 
-def _rows(entries: list[tuple[str, str, str]], width: int, colour: bool) -> list[str]:
+def format_value(value: Any, width: int) -> list[str]:
+    """Lay out a value in lines of at most ``width`` characters (never fewer than 20),
+    losing nothing.
+
+    Lists of scalars that fit on one line are comma separated, other lists put one member
+    per line, and objects become indented trees to depth four, then compact JSON. Every
+    character that could control a terminal is escaped.
+    """
+    width = max(width, _MIN_VALUE_WIDTH)
+    if isinstance(value, Mapping | list) and value:
+        inline = _inline(value) if isinstance(value, list) else None
+        if inline is not None and len(inline) <= width:
+            return [inline]
+        return _tree(value, width, 1, "")
+    return _fill(_plain(value), width)
+
+
+def _beside(prefix: str, line: str, note: str, note_col: int, width: int) -> str | None:
+    """The value padded so its note can follow on the same line, or None when it cannot."""
+    for value in (line.ljust(note_col), line):
+        if len(prefix) + len(value) + 2 + len(note) <= width:
+            return value
+    return None
+
+
+def _rows(entries: Sequence[tuple[str, Any, str]], width: int, colour: bool) -> list[str]:
     """Lay out ``(name, value, note)`` rows in aligned columns that never exceed ``width``."""
     if not entries:
         return []
-    key_width = min(max(len(k) for k, _, _ in entries), 24)
+    names = [escape_control(name) for name, _, _ in entries]
+    key_width = min(max(len(name) for name in names), _MAX_KEY_WIDTH)
     value_col = len(INDENT) + key_width + 2
     value_width = max(width - value_col, _MIN_VALUE_WIDTH)
-    single = [len(v) for _, v, n in entries if n and len(v) <= value_width]
+    pad = " " * value_col
+    laid = [
+        (name, format_value(value, value_width), escape_control(note))
+        for name, (_, value, note) in zip(names, entries, strict=True)
+    ]
+    single = [len(lines[0]) for _, lines, note in laid if note and len(lines) == 1]
     note_col = min(max(single, default=0), _MAX_ALIGNED_VALUE)
-    lines: list[str] = []
-    for key, value, note in entries:
-        prefix = f"{INDENT}{key.ljust(key_width)}  "
+    out: list[str] = []
+    for name, lines, note in laid:
+        prefix = f"{INDENT}{name.ljust(key_width)}  "
         if len(prefix) > value_col:
-            lines.extend(_wrap(f"{INDENT}{key}", width))
-            prefix = " " * value_col
-        wrapped = _wrap(value, value_width)
-        if len(wrapped) == 1 and note:
-            padded = wrapped[0].ljust(note_col)
-            if len(prefix) + len(padded) + 2 + len(note) <= width:
-                lines.append(f"{prefix}{padded}  {_style(note, colour, dim=True)}")
-                continue
-            if len(prefix) + len(wrapped[0]) + 2 + len(note) <= width:
-                lines.append(f"{prefix}{wrapped[0]}  {_style(note, colour, dim=True)}")
-                continue
-        lines.append(f"{prefix}{wrapped[0]}")
-        lines.extend(" " * value_col + chunk for chunk in wrapped[1:])
+            out.extend(_fill(name, width, INDENT, INDENT))
+            prefix = pad
+        padded = (
+            _beside(prefix, lines[0], note, note_col, width) if note and len(lines) == 1 else None
+        )
+        if padded is not None:
+            out.append(f"{prefix}{padded}  {_style(note, colour, dim=True)}")
+            continue
+        out.append(f"{prefix}{lines[0]}")
+        out.extend(pad + line for line in lines[1:])
         if note:
-            lines.extend(
-                " " * value_col + _style(chunk, colour, dim=True)
-                for chunk in _wrap(note, value_width)
-            )
-    return lines
+            out.extend(pad + _style(line, colour, dim=True) for line in _fill(note, value_width))
+    return out
 
 
 def _time_note(name: str, info: TimeInfo, label: str) -> str:
     if info["iso"] is None:
         return f"{label}, out of range"
     relative = info["relative"] or ""
+    if info["note"]:
+        return f"{label}, {relative} ({info['note']})"
     if name == "exp":
         word = "Expired" if relative.endswith("ago") else "Expires"
         return f"{info['iso']}  {word} {relative}"
     return f"{info['iso']}  {label}, {relative}"
+
+
+def _claim_note(report: Report, name: str) -> str:
+    """The label of a claim (``custom claim`` when nobody knows it), its value's meaning,
+    and for a time claim the moment it names."""
+    info = report["claim_info"].get(name)
+    label = info["label"] if info is not None else None
+    time = report["times"].get(name)
+    if time is not None:
+        return _time_note(name, time, label or _TIME_LABELS.get(name, CUSTOM_CLAIM))
+    value_note = info["value_note"] if info is not None else None
+    label = label or CUSTOM_CLAIM
+    return f"{label}: {value_note}" if value_note else label
 
 
 def _signature_state(report: Report, colour: bool, unchecked: str) -> str:
@@ -170,95 +260,82 @@ def _banner(report: Report, colour: bool) -> str:
     return f"JWE  {algorithms}  decrypted, {state}"
 
 
-def _header_rows(header: Mapping[str, Any], description: str | None) -> list[tuple[str, str, str]]:
-    note = escape_control(description or "")
-    return [
-        (escape_control(k), escape_control(_scalar(v)), note if k == "alg" else "")
-        for k, v in header.items()
-    ]
+def _header_rows(header: Mapping[str, Any], description: str | None) -> list[tuple[str, Any, str]]:
+    """Header members, with the algorithm's description beside ``alg``."""
+    note = description or ""
+    return [(name, value, note if name == "alg" else "") for name, value in header.items()]
 
 
-def _status_line(report: Report, colour: bool) -> str:
-    status = report["status"]
-    state = status["state"]
+def status_text(report: Report) -> str:
+    """The state of the token in words, for example ``EXPIRED 3 min ago``."""
+    state = report["status"]["state"]
     text = _STATE_TEXT[state]
     exp_info = report["times"].get("exp")
     relative = exp_info["relative"] if exp_info else None
+    nbf_info = report["times"].get("nbf")
     if state == "active" and relative:
-        text = f"{text}, expires {relative}"
-    elif state == "expired" and relative:
-        text = f"{text} {relative}"
-    elif state == "not_yet_valid" and "nbf" in report["times"]:
-        text = f"{text}, valid from {report['times']['nbf']['relative']}"
-    elif state == "unknown" and report["encryption"] and not report["encryption"]["decrypted"]:
-        text = f"{text}, claims are encrypted"
-    return INDENT + _style(text, colour, fg=_STATE_COLOUR[state], bold=True)
+        return f"{text}, expires {relative}"
+    if state == "expired" and relative:
+        return f"{text} {relative}"
+    if state == "not_yet_valid" and nbf_info and nbf_info["relative"]:
+        return f"{text}, becomes valid {nbf_info['relative']}"
+    if state == "unknown" and report["encryption"] and not report["encryption"]["decrypted"]:
+        return f"{text}, claims are encrypted"
+    return text
 
 
-def render_text(report: Report, glossary: Mapping[str, str], *, colour: bool, width: int) -> str:
+def _status_line(report: Report, colour: bool) -> str:
+    colour_name = _STATE_COLOUR[report["status"]["state"]]
+    return INDENT + _style(status_text(report), colour, fg=colour_name, bold=True)
+
+
+def render_text(report: Report, *, colour: bool, width: int, show_summary: bool = True) -> str:
     """Render the report for a person reading a terminal."""
     width = max(width, 40)
     out: list[str] = [_banner(report, colour), ""]
 
-    def section(title: str) -> None:
+    def section(title: str, lines: list[str]) -> None:
         out.append(_style(title, colour, bold=True))
+        out.extend(lines)
+        out.append("")
 
-    section("Header")
-    out.extend(
-        _rows(_header_rows(report["header"], report["algorithm"]["description"]), width, colour)
-    )
-    out.append("")
+    if show_summary and report["summary"]:
+        rows = [(row["label"], row["text"], "") for row in report["summary"]]
+        section("Summary", _rows(rows, width, colour))
+
+    header_rows = _header_rows(report["header"], report["algorithm"]["description"])
+    section("Header", _rows(header_rows, width, colour))
 
     encryption = report["encryption"]
     if encryption is not None and encryption["decrypted"]:
-        section("Encryption")
-        out.extend(INDENT + line for line in _wrap(escape_control(encryption["detail"]), width - 2))
-        out.append("")
+        section("Encryption", _fill(escape_control(encryption["detail"]), width, INDENT, INDENT))
 
     inner = report["inner"]
     if inner is not None:
-        section("Inner header")
         inner_rows = _header_rows(inner["header"], inner["algorithm"]["description"])
-        out.extend(_rows(inner_rows, width, colour))
-        out.append("")
+        section("Inner header", _rows(inner_rows, width, colour))
 
-    if report["claims"] is not None:
-        section("Claims")
-        rows: list[tuple[str, str, str]] = []
-        for key, value in report["claims"].items():
-            label = glossary.get(key, "")
-            info = report["times"].get(key)
-            if info is not None:
-                value_text = _scalar(info["epoch"])
-                note = _time_note(key, info, label or _TIME_LABELS.get(key, key))
-            else:
-                value_text = _scalar(value)
-                note = label
-            rows.append((escape_control(key), escape_control(value_text), escape_control(note)))
-        out.extend(_rows(rows, width, colour))
-        out.append("")
+    claims = report["claims"]
+    if claims is not None:
+        rows = [(name, value, _claim_note(report, name)) for name, value in claims.items()]
+        section("Claims", _rows(rows, width, colour))
     elif report["payload_text"] is not None:
-        section("Payload")
-        out.extend(
-            INDENT + line for line in _wrap(escape_control(report["payload_text"]), width - 2)
-        )
-        out.append("")
+        payload = escape_control(report["payload_text"])
+        section("Payload", _fill(payload, width, INDENT, INDENT))
 
-    section("Status")
+    out.append(_style("Status", colour, bold=True))
     out.append(_status_line(report, colour))
 
-    if report["signature"]["checks"]:
+    checks = report["signature"]["checks"]
+    if checks:
         out.append("")
-        section("Checks")
-        out.extend(
-            _rows([(k, v, "") for k, v in report["signature"]["checks"].items()], width, colour)
-        )
+        out.append(_style("Checks", colour, bold=True))
+        out.extend(_rows([(k, v, "") for k, v in checks.items()], width, colour))
 
     if report["warnings"]:
         out.append("")
-        section("Warnings")
+        out.append(_style("Warnings", colour, bold=True))
         for warning in report["warnings"]:
-            wrapped = _wrap(escape_control(warning), width - 4)
-            out.append(_style(f"{INDENT}- {wrapped[0]}", colour, fg="yellow"))
-            out.extend(_style(f"{INDENT}  {line}", colour, fg="yellow") for line in wrapped[1:])
+            for line in _fill(escape_control(warning), width, f"{INDENT}- ", f"{INDENT}  "):
+                out.append(_style(line, colour, fg="yellow"))
     return "\n".join(out)

@@ -8,12 +8,38 @@ from typing import Any
 
 import pytest
 
-from jwtscope.config import Config, load_algorithm_glossary, load_claim_glossary, load_config
+from jwtscope.config import Config, load_config
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
 
 NOW = datetime(2026, 12, 2, 13, 0, tzinfo=UTC)
 NOW_EPOCH = 1796216400
+GOLDEN = Path(__file__).parent / "golden"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--update-golden",
+        action="store_true",
+        help="Rewrite the expected outputs in tests/golden from the current output.",
+    )
+
+
+@pytest.fixture
+def golden(request: pytest.FixtureRequest) -> Any:
+    """Compare text with a file under tests/golden, or rewrite it with --update-golden."""
+    update = request.config.getoption("--update-golden")
+
+    def check(name: str, actual: str) -> None:
+        path = GOLDEN / name
+        if update:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(actual, encoding="utf-8", newline="\n")
+            return
+        assert path.is_file(), f"{path} is missing; run pytest --update-golden"
+        assert actual == path.read_text(encoding="utf-8"), f"{name} changed; review the diff"
+
+    return check
 
 
 def b64(data: bytes) -> str:
@@ -30,7 +56,7 @@ def make_token(
 
 def build(cfg: Config, payload: dict[str, Any], tz: tzinfo = UTC) -> Report:
     parsed = parse_token(make_token({"alg": "RS256"}, payload), 65536)
-    return build_report(parsed, cfg, NOW, tz, load_algorithm_glossary())
+    return build_report(parsed, cfg, NOW, tz)
 
 
 @pytest.fixture(autouse=True)
@@ -51,11 +77,6 @@ def token() -> str:
     return make_token(
         {"alg": "RS256", "typ": "JWT", "kid": "a1"}, {"iss": "https://issuer.example", "sub": "abc"}
     )
-
-
-@pytest.fixture
-def glossary(cfg: Config) -> dict[str, str]:
-    return load_claim_glossary(cfg)
 
 
 @pytest.fixture

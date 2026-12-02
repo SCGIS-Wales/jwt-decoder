@@ -1,23 +1,29 @@
 """Time analysis, token state and report building. Pure: never reads the clock.
 
-Schema 2 adds ``encryption`` and ``inner``. For an encrypted token the report
-describes the token as a whole: ``header`` is the outer (JWE) header, while the
-claims, times and status come from the decrypted claims, and ``signature`` describes
-the signed (JWS) layer inside, if there is one.
+Schema 2 adds ``encryption``, ``inner``, ``profile``, ``summary`` and ``claim_info``.
+For an encrypted token the report describes the token as a whole: ``header`` is the
+outer (JWE) header, while the claims, times, status and summary come from the decrypted
+claims, and ``signature`` describes the signed (JWS) layer inside, if there is one.
+``claims`` always holds the claims exactly as issued.
 """
 
-import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta, timezone, tzinfo
+from datetime import datetime, tzinfo
 from typing import Any, Final, Literal, TypedDict, TypeGuard
 
-from jwtscope.config import Config
-from jwtscope.errors import ConfigError
+from jwtscope.config import Config, Knowledge, load_knowledge
+from jwtscope.profiles import ProfileMatch, match_profile
+from jwtscope.summary import ClaimInfo, SummaryRow, build_summary, describe_claims
+from jwtscope.timezones import parse_timezone
 from jwtscope.tokens import ParsedToken
 
-SCHEMA_VERSION: Final = 2
+__all__ = ["parse_timezone"]
 
-_OFFSET: Final = re.compile(r"^([+-])(\d{2}):(\d{2})$")
+SCHEMA_VERSION: Final = 2
+ISO_TEXT_NOTE: Final = "ISO 8601 text, not a NumericDate"
+NOT_CHECKED: Final = "not checked"
+OK: Final = "ok"
+
 _UNITS: Final = (("d", 86400), ("h", 3600), ("min", 60), ("s", 1))
 
 State = Literal["active", "expired", "not_yet_valid", "no_expiry", "unknown"]
@@ -28,6 +34,7 @@ class TimeInfo(TypedDict):
     epoch: int | float
     iso: str | None
     relative: str | None
+    note: str | None
 
 
 class TokenStatus(TypedDict):
@@ -78,6 +85,16 @@ class InnerInfo(TypedDict):
     algorithm: AlgorithmInfo
 
 
+class ProfileInfo(TypedDict):
+    """The issuer profile that describes the token. It never decides trust."""
+
+    id: str
+    name: str
+    captures: dict[str, str]
+    notes: list[str]
+    verify_hint: str | None
+
+
 class Report(TypedDict):
     schema_version: int
     kind: str
@@ -90,24 +107,10 @@ class Report(TypedDict):
     signature: SignatureInfo
     encryption: EncryptionInfo | None
     inner: InnerInfo | None
+    profile: ProfileInfo | None
+    summary: list[SummaryRow]
+    claim_info: dict[str, ClaimInfo]
     warnings: list[str]
-
-
-def parse_timezone(name: str) -> tzinfo:
-    """Return a tzinfo for ``utc``, ``local``, ``+HH:MM`` or ``-HH:MM``."""
-    value = name.strip().lower()
-    if value in ("utc", "z", "+00:00"):
-        return UTC
-    if value == "local":
-        local = datetime.now().astimezone().tzinfo
-        return local if local is not None else UTC
-    match = _OFFSET.match(value)
-    if match:
-        sign, hours, minutes = match.groups()
-        if int(hours) <= 23 and int(minutes) <= 59:
-            delta = timedelta(hours=int(hours), minutes=int(minutes))
-            return timezone(-delta if sign == "-" else delta)
-    raise ConfigError(f"unknown time zone {name!r}; use utc, local or an offset such as +02:00")
 
 
 def humanize_delta(seconds: int) -> str:
@@ -120,8 +123,6 @@ def humanize_delta(seconds: int) -> str:
         count, remaining = divmod(remaining, size)
         if count:
             parts.append(f"{count} {unit}")
-        if len(parts) == 2 or (parts and remaining == 0):
-            break
     return " ".join(parts[:2])
 
 
@@ -138,11 +139,24 @@ def describe_time(value: int | float, now: datetime, tz: tzinfo) -> TimeInfo | N
     except (OverflowError, OSError, ValueError):
         return None
     delta = int(value - now.timestamp())
-    return TimeInfo(epoch=value, iso=moment.isoformat(), relative=_relative(delta))
+    return TimeInfo(epoch=value, iso=moment.isoformat(), relative=_relative(delta), note=None)
 
 
 def _is_number(value: object) -> TypeGuard[int | float]:
     return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _from_iso_text(value: str, now: datetime, tz: tzinfo) -> TimeInfo | None:
+    """Date an ISO 8601 string such as AD FS 2012 R2's ``auth_time``; None when it is not one."""
+    try:
+        moment = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if moment.tzinfo is None:
+        return None
+    epoch = moment.timestamp()
+    info = describe_time(epoch, now, tz)
+    return None if info is None else {**info, "note": ISO_TEXT_NOTE}
 
 
 def analyse_times(
@@ -155,6 +169,9 @@ def analyse_times(
         if name not in claims:
             continue
         value = claims[name]
+        if isinstance(value, str) and (dated := _from_iso_text(value, now, tz)) is not None:
+            times[name] = dated
+            continue
         if not _is_number(value):
             warnings.append(f"{name} is not a number ({type(value).__name__}); it cannot be dated")
             continue
@@ -163,10 +180,37 @@ def analyse_times(
             warnings.append(
                 f"{name} is out of range for a date; it may be in milliseconds instead of seconds"
             )
-            times[name] = TimeInfo(epoch=value, iso=None, relative=None)
+            times[name] = TimeInfo(epoch=value, iso=None, relative=None, note=None)
             continue
         times[name] = info
+    issued = times.get("iat")
+    if issued is not None and issued["iso"] is not None and issued["epoch"] > now.timestamp():
+        warnings.append(
+            f"iat is in the future ({issued['relative']}); the issuer's clock may be ahead"
+        )
     return times, warnings
+
+
+def lifetime_text(times: Mapping[str, TimeInfo]) -> str | None:
+    """Describe how long the token lives: ``1 h, issued 1 min ago, expires in 59 min``."""
+    exp, iat = times.get("exp"), times.get("iat")
+    parts: list[str] = []
+    if exp and iat and exp["iso"] and iat["iso"] and exp["epoch"] >= iat["epoch"]:
+        parts.append(humanize_delta(int(exp["epoch"] - iat["epoch"])))
+    if iat and iat["relative"]:
+        parts.append(f"issued {iat['relative']}")
+    if exp and exp["relative"]:
+        word = "expired" if exp["relative"].endswith("ago") else "expires"
+        parts.append(f"{word} {exp['relative']}")
+    return ", ".join(parts) or None
+
+
+def _seconds_between(value: int | float, stamp: float) -> int | None:
+    """Whole seconds from ``stamp`` to ``value``; None when ``value`` is beyond any date."""
+    try:
+        return int(value - stamp)
+    except (OverflowError, ValueError):
+        return None
 
 
 def token_status(claims: Mapping[str, Any] | None, now: datetime) -> tuple[TokenStatus, list[str]]:
@@ -175,7 +219,7 @@ def token_status(claims: Mapping[str, Any] | None, now: datetime) -> tuple[Token
         return TokenStatus(state="unknown", seconds_to_expiry=None), []
     stamp = now.timestamp()
     nbf, exp = claims.get("nbf"), claims.get("exp")
-    seconds = int(exp - stamp) if _is_number(exp) else None
+    seconds = _seconds_between(exp, stamp) if _is_number(exp) else None
     if _is_number(nbf) and nbf > stamp:
         return TokenStatus(state="not_yet_valid", seconds_to_expiry=seconds), []
     if seconds is not None:
@@ -235,13 +279,27 @@ def _not_checked(present: bool, detail: str = "not checked") -> SignatureInfo:
     )
 
 
+def _profile_info(match: ProfileMatch | None) -> ProfileInfo | None:
+    if match is None:
+        return None
+    return ProfileInfo(
+        id=match["id"],
+        name=match["name"],
+        captures=dict(match["captures"]),
+        notes=list(match["notes"]),
+        verify_hint=match["verify_hint"],
+    )
+
+
 def _assemble(
     parsed: ParsedToken,
     cfg: Config,
     now: datetime,
     tz: tzinfo,
+    knowledge: Knowledge,
     *,
     header: dict[str, Any],
+    signed_header: Mapping[str, Any],
     algorithm: AlgorithmInfo,
     signature: SignatureInfo,
     encryption: EncryptionInfo | None,
@@ -255,6 +313,8 @@ def _assemble(
         warnings.extend(time_warnings)
     status, status_warnings = token_status(claims, now)
     warnings.extend(status_warnings)
+    match = match_profile(knowledge["profiles"], signed_header, claims)
+    summary = build_summary(signed_header, claims, match, knowledge, lifetime=lifetime_text(times))
     return Report(
         schema_version=SCHEMA_VERSION,
         kind=parsed["kind"] if encryption is None else "jwe",
@@ -267,6 +327,9 @@ def _assemble(
         signature=signature,
         encryption=encryption,
         inner=inner,
+        profile=_profile_info(match),
+        summary=summary,
+        claim_info=describe_claims(claims or {}, knowledge),
         warnings=warnings,
     )
 
@@ -276,12 +339,13 @@ def build_report(
     cfg: Config,
     now: datetime,
     tz: tzinfo,
-    algorithms: Mapping[str, Mapping[str, str]] | None = None,
+    knowledge: Knowledge | None = None,
 ) -> Report:
     """Build the report for a parsed token at the instant ``now``."""
+    known = knowledge if knowledge is not None else load_knowledge(cfg)
     warnings = list(parsed["warnings"])
     header = parsed["header"]
-    algorithm, alg_warnings = describe_algorithm(header, parsed["kind"], algorithms or {})
+    algorithm, alg_warnings = describe_algorithm(header, parsed["kind"], known["algorithms"])
     warnings.extend(alg_warnings)
     encryption = None
     if parsed["kind"] == "jwe":
@@ -297,7 +361,9 @@ def build_report(
         cfg,
         now,
         tz,
+        known,
         header=header,
+        signed_header=header,
         algorithm=algorithm,
         signature=_not_checked(parsed["signature_present"]),
         encryption=encryption,
@@ -312,7 +378,7 @@ def build_decrypted_report(
     cfg: Config,
     now: datetime,
     tz: tzinfo,
-    algorithms: Mapping[str, Mapping[str, str]] | None = None,
+    knowledge: Knowledge | None = None,
     *,
     nested: bool,
     key_detail: str,
@@ -324,7 +390,8 @@ def build_decrypted_report(
     when the token was only encrypted. The signature is never reported as verified
     here; :func:`apply_verification` does that once a signature is checked.
     """
-    glossary = algorithms or {}
+    known = knowledge if knowledge is not None else load_knowledge(cfg)
+    glossary = known["algorithms"]
     header = outer["header"]
     algorithm, warnings = describe_algorithm(header, "jwe", glossary)
     warnings = [w for w in outer["warnings"] if not w.startswith(ENCRYPTED_PREFIX)] + warnings
@@ -351,13 +418,37 @@ def build_decrypted_report(
         cfg,
         now,
         tz,
+        known,
         header=header,
+        signed_header=content["header"] if nested else header,
         algorithm=algorithm,
         signature=signature,
         encryption=encryption,
         inner=inner,
         warnings=warnings,
     )
+
+
+def verification_notes(report: Report, knowledge: Knowledge) -> list[str]:
+    """Warnings that depend on how a verification went, from the token's issuer profile.
+
+    A signature that checks out while the issuer was not checked is not enough when the
+    issuer signs for many tenants with the same keys (Microsoft Entra ID); a Microsoft Graph
+    token fails everywhere except at Graph, and saying so saves a long search.
+    """
+    inner = report["inner"]
+    header = inner["header"] if inner is not None else report["header"]
+    match = match_profile(knowledge["profiles"], header, report["claims"])
+    if match is None:
+        return []
+    checks = report["signature"]["checks"]
+    notes: list[str] = []
+    signature = checks.get("signature", NOT_CHECKED)
+    if signature not in (OK, NOT_CHECKED) and match["verify_failure_note"]:
+        notes.append(match["verify_failure_note"])
+    if signature == OK and checks.get("iss") == NOT_CHECKED and match["unpinned_issuer_warning"]:
+        notes.append(match["unpinned_issuer_warning"])
+    return notes
 
 
 def apply_verification(report: Report, result: VerifyResult) -> Report:

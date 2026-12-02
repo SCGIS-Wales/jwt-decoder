@@ -1,0 +1,50 @@
+JWT  RS256  signature NOT verified (decode only)
+
+Summary
+  Issuer       Microsoft Entra ID, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f
+  Token        access token for Microsoft Graph
+  User         alice@contoso.com (Alice Smith), signed in with password, multiple factor
+               authentication
+  Client       3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718, client authentication: client secret
+  Granted      scopes User.Read, Mail.Read
+  Lifetime     1 h, issued 1 min ago, expires in 59 min
+  Note         only Microsoft Graph can validate this token, because its signature covers a hash of
+               the nonce header
+  Verify with  not possible outside Microsoft Graph; request a token for your own API to test
+               verification
+
+Header
+  typ    JWT
+  alg    RS256  RSASSA-PKCS1-v1_5 using SHA-256
+  kid    entra-key-1
+  x5t    entra-key-1
+  nonce  HbJ3oP6qOmfGsDbx0qTzbiJXfWExxLDThbG7fYB05nA
+
+Claims
+  aud          https://graph.microsoft.com                       Audience
+  iss          https://sts.windows.net/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/  Issuer
+  iat          1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
+  nbf          1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
+  exp          1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  acr          1                                                 Authentication context class
+  aio          AUQAu/8ZAAAA                                      Session data (internal)
+  amr          pwd, mfa  Authentication methods: password, multiple factor authentication
+  appid        3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Application identifier
+  appidacr     1  Application authentication method: client secret
+  family_name  Smith                                             Family name
+  given_name   Alice                                             Given name
+  ipaddr       203.0.113.7                                       IP address
+  name         Alice Smith                                       Full name
+  oid          6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Object identifier
+  rh           0.ARoAQ29udG9zbw.                                 Refresh hint (internal)
+  scp          User.Read Mail.Read                               Scopes
+  sub          l3_roISQU222bULS9yi2k0XpqpOiMz5H3ZACo1GeXA        Subject
+  tid          8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f              Tenant identifier
+  unique_name  alice@contoso.com                                 Unique name
+  upn          alice@contoso.com                                 User principal name
+  uti          fqiBqXLPj0eQa82S-IYFAA                            Token identifier (internal)
+  ver          1.0                                               Token version
+  wids         fe930be7-5e62-47db-91af-98c3a49a38b1  Directory role templates: User Administrator
+
+Status
+  ACTIVE, expires in 59 min

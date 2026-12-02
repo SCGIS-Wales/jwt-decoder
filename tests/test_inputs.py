@@ -224,3 +224,24 @@ def test_isatty_tolerates_odd_streams(stream: object) -> None:
     from jwtscope.inputs import _isatty
 
     assert _isatty(stream) is False  # type: ignore[arg-type]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminals only")
+def test_raw_reader_rejoins_a_pasted_token_that_wraps_across_lines() -> None:
+    assert _type_into_pty(b"eyJh\nbGci\r\nOi\n") == "eyJhbGciOi"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX terminals only")
+def test_raw_reader_ignores_backspace_on_an_empty_line() -> None:
+    assert _type_into_pty(b"\x7f\x08ab\n") == "ab"
+
+
+def test_names_a_file_tolerates_names_the_system_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from jwtscope.inputs import _names_a_file
+
+    def refuse(self: Path) -> bool:
+        raise OSError(36, "File name too long")
+
+    monkeypatch.setattr(Path, "is_file", refuse)
+    assert _names_a_file("x" * 300) is False
+    assert _names_a_file("x" * 5000) is False

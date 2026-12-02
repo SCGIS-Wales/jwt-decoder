@@ -98,9 +98,13 @@ def test_claims_headers_and_times(rsa_keys: KeyFiles, capsys: pytest.CaptureFixt
             "--payload",
             '{"scope": "a b"}',
             "--claim",
-            'roles=["admin"]',
+            'roles:=["admin"]',
             "--claim",
             "dept=finance",
+            "--claim",
+            "ver=1.0",
+            "--claim",
+            "extn.costCentre:=4711",
             "--header",
             "x5t=abc",
             "--iss",
@@ -128,6 +132,8 @@ def test_claims_headers_and_times(rsa_keys: KeyFiles, capsys: pytest.CaptureFixt
     claims = report["claims"]
     assert claims["roles"] == ["admin"]
     assert claims["dept"] == "finance"
+    assert claims["ver"] == "1.0"
+    assert claims["extn.costCentre"] == 4711
     assert claims["aud"] == ["api://one", "api://two"]
     assert claims["scope"] == "a b"
     assert "iat" not in claims
@@ -274,12 +280,34 @@ def test_parse_duration(text: str, seconds: int) -> None:
     assert parse_duration(text) == seconds
 
 
-def test_helpers() -> None:
-    assert parse_assignment("n=5") == ("n", 5)
-    assert parse_assignment("s=hello") == ("s", "hello")
-    assert load_payload(None) == {}
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("n=5", ("n", "5")),
+        ("n:=5", ("n", 5)),
+        ("ver=1.0", ("ver", "1.0")),
+        ("ok:=true", ("ok", True)),
+        ("gone:=null", ("gone", None)),
+        ('roles:=["a","b"]', ("roles", ["a", "b"])),
+        ('cnf:={"jkt":"x"}', ("cnf", {"jkt": "x"})),
+        ("s=hello=world", ("s", "hello=world")),
+        ("empty=", ("empty", "")),
+        ("extn.dept=Sales", ("extn.dept", "Sales")),
+        ("https://example.com/roles:=[1]", ("https://example.com/roles", [1])),
+    ],
+)
+def test_parse_assignment_types(text: str, expected: tuple[str, object]) -> None:
+    assert parse_assignment(text) == expected
+
+
+@pytest.mark.parametrize("text", ["=x", ":=1", "novalue", "n:=", "n:=NaN", "n:=[1,"])
+def test_parse_assignment_refuses(text: str) -> None:
     with pytest.raises(TokenInputError):
-        parse_assignment("=x")
+        parse_assignment(text)
+
+
+def test_helpers() -> None:
+    assert load_payload(None) == {}
     now = datetime(2026, 1, 1, tzinfo=UTC)
     claims = build_claims(
         {"exp": 1}, [], now=now, lifetime_seconds=60, not_before_seconds=None, issued_at=True

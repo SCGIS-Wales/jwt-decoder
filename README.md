@@ -5,24 +5,46 @@ Decode, inspect, verify, sign, encrypt and decrypt JSON Web Tokens from the comm
 ```text
 $ jwtd
 Paste token, then press Enter (input hidden):
-Read 412 characters.
+Read 1194 characters.
 JWT  RS256  signature NOT verified (decode only)
 
+Summary
+  Issuer       Microsoft Entra ID v2.0, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f
+  Token        access token, application permissions (no user) for api://orders
+  Client       3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718, client authentication: certificate
+  Granted      roles Orders.Read.All, Orders.Write
+  Lifetime     1 h, issued 1 min ago, expires in 59 min
+  Verify with  save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as
+               keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your
+               API>
+
 Header
-  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
   typ  JWT
-  kid  a1b2c3
+  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
+  kid  entra-key-1
+  x5t  entra-key-1
 
 Claims
-  iss  https://login.example.com/tenant/v2.0  Issuer
-  aud  api://orders                           Audience
-  sub  9f8e7d                                 Subject
-  scp  orders.read orders.write               Scopes
-  iat  1796212800                             2026-12-02T12:00:00+00:00  Issued at, 1 h ago
-  exp  1796219880                             2026-12-02T13:58:00+00:00  Expires in 58 min
+  aud         api://orders                                      Audience
+  iss         https://login.microsoftonline.com/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/v2.0  Issuer
+  iat         1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
+  nbf         1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
+  exp         1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  aio         E2RgYPhpZ3l1cmVkU2Vzc2lvbkRhdGE=                  Session data (internal)
+  azp         3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Authorized party
+  azpacr      2  Client authentication method: certificate
+  idtyp       app  Token type (application or user): application only, no user
+  oid         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Object identifier
+  rh          0.ARoAQ29udG9zbw.                                 Refresh hint (internal)
+  roles       Orders.Read.All, Orders.Write                     Roles
+  sub         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Subject
+  tid         8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f              Tenant identifier
+  uti         c3VwZXJ1bmlxdWU                                   Token identifier (internal)
+  ver         2.0                                               Token version
+  costCentre  4711                                              custom claim
 
 Status
-  ACTIVE, expires in 58 min
+  ACTIVE, expires in 59 min
 ```
 
 ## Install
@@ -66,14 +88,47 @@ jwtd "Authorization: Bearer eyJhbGciOi..."
 jwtd -c
 # Decode from a pipe, or a JSON token response containing access_token or id_token
 curl -s https://idp.example/token -d ... | jwtd
-# Print the report as JSON, with times in a fixed offset
-jwtd --json --tz +02:00 "$TOKEN"
+# Decode a token saved in a file (a byte order mark and Windows line endings are fine)
+jwtd @token.txt
+# Print the report as JSON, with times in a named zone or a fixed offset
+jwtd --json --tz Europe/London "$TOKEN"
+# Print single values for scripts: text as is, lists and objects as JSON
+jwtd --get oid --get header.kid "$TOKEN"
+# Exit with status 5 when the token is expired or not yet valid
+jwtd --require-active "$TOKEN" > /dev/null && echo "still valid"
 ```
 
-`jwtd decode [TOKEN]` is the explicit form. Options: `-c/--clipboard`, `--json`, `--tz ZONE`
-(`utc`, `local` or `+HH:MM`), `--no-colour` (alias `--no-color`), `--config FILE`.
-Colour is used only on a terminal and never when `NO_COLOR` is set. Claim values are
-escaped so a token cannot inject terminal control sequences.
+`jwtd decode [TOKEN]` is the explicit form. Options: `-c/--clipboard`, `--json`,
+`--get NAME` (repeatable; a claim, or `header.NAME`), `--require-active`, `--no-summary`,
+`--tz ZONE` (`utc`, `local`, an offset such as `+02:00`, or an IANA name such as
+`Europe/London`), `--no-colour` (alias `--no-color`), `--config FILE`. A bare file name is
+not read as a token: `jwtd token.txt` answers "token.txt is a file; to read the token in it,
+use @token.txt". Colour is used only on a terminal and never when `NO_COLOR` is set. Claim
+values are escaped so a token cannot inject terminal control sequences; `--get` prints raw
+values to a pipe and escaped values on a terminal. A missing `--get` value exits with
+status 1 and prints nothing.
+
+### What the report shows
+
+* **Summary:** who issued the token, what kind it is and for which audience, the user and
+  how they signed in, the client and how it authenticated, the scopes or roles granted, the
+  lifetime, notes about the issuer, and how to verify it. `--no-summary` or
+  `output.summary: false` leaves it out.
+* **Recognised issuers:** Microsoft Entra ID v1.0 and v2.0 (national clouds, External ID
+  and Azure AD B2C included), Microsoft Graph, AD FS 2012 R2 and AD FS 2016 or later, Okta,
+  Auth0, Keycloak, Google, Amazon Cognito, and any access token that follows RFC 9068.
+* **Claims:** every claim, labelled. Values with a documented meaning are explained, for
+  example `azpacr 2` as "Client authentication method: certificate". Claims nobody
+  registered are marked `custom claim` and shown in full, whatever their type: nested
+  values become indented trees, and long values wrap without being cut.
+* **Times:** NumericDate claims are dated in your zone. ISO 8601 text, such as the AD FS
+  2012 R2 `auth_time`, is dated with a note saying so. An `iat` in the future is flagged.
+* **Clean input:** zero width spaces, soft hyphens and byte order marks that copying adds
+  to a token are removed, with a warning that says how many.
+
+Add labels with `claims`, value descriptions with `claim_values` and your own issuers with
+`profiles` in the configuration file. The profile rule language is described at the top of
+[profiles.yaml](src/jwtscope/profiles.yaml); your profiles are tried before the packaged ones.
 
 A mistyped command is caught rather than decoded: `jwtd verfy ...` answers
 "unknown command 'verfy'; did you mean 'verify'?". `jwtd help [COMMAND]` shows help.
@@ -93,6 +148,13 @@ jwtd verify "$TOKEN" --jwks jwks.json --aud api://orders --iss https://login.exa
 # Verify an HMAC token with a secret held in an environment variable or file
 JWT_SECRET=... jwtd verify "$TOKEN" --secret-env JWT_SECRET
 jwtd verify "$TOKEN" --secret-file secret.b64 --secret-encoding base64
+# Microsoft Entra ID: every tenant shares the signing keys, so pin your tenant
+curl -s https://login.microsoftonline.com/$TENANT_ID/discovery/v2.0/keys > keys.json
+jwtd verify "$TOKEN" --jwks keys.json --tenant $TENANT_ID --aud api://orders
+# Require claims: present, equal to text (or one of a list or scope words), or equal as JSON
+jwtd verify "$TOKEN" --jwks keys.json --require-claim tid --require-claim scp=orders.read --require-claim 'acct:=0'
+# AD FS: give both token signing certificates during a rollover
+jwtd verify "$TOKEN" --key adfs-old.cer --key adfs-new.cer --aud "$RELYING_PARTY_ID"
 ```
 
 Give keys with `--key` and `--jwks` (both repeatable, and they combine), or an HMAC secret
@@ -100,13 +162,23 @@ with `--secret-env` or `--secret-file`. The key is chosen by the token's `kid`, 
 then `x5t#S256`, so an AD FS signing certificate rollover works when both certificates are
 given. Other options: `--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG`
 (repeatable; narrows the allow list), `--aud` and `--iss` (repeatable; one match is enough),
+`--tenant TENANT_ID` (repeatable; accepts that tenant's Microsoft Entra ID issuers, v1.0,
+v2.0 and the national clouds), `--require-claim CLAIM` (repeatable; `NAME`, `NAME=TEXT` or
+`NAME:=JSON`, added to `verify.required_claims`),
 `--leeway SECONDS` (default 0), `--ignore-exp`, `--decrypt-key FILE` (repeatable) and
 `--decrypt-password-env NAME` for encrypted tokens, plus every `decode` option. The algorithm
 is derived from the key type, so a token cannot choose HS256 against an RSA key. Verification
 takes public keys and certificates only: a file holding a private key is refused. On failure the report is still printed, headed "verification FAILED" with the
 reason, and the exit code is 3. In `--json` output `signature.state` is `verified`,
 `failed` or `not_checked`, `signature.detail` holds the reason, and `signature.checks`
-marks the check that failed, for example `"exp": "failed: token expired"`.
+marks the check that failed, for example `"exp": "failed: token expired"`. With `--get`,
+values are printed only when verification succeeds.
+
+A tenant ID must be the Directory (tenant) ID, a GUID; a domain name is refused with that
+hint. When an Entra token's signature holds but neither `--tenant` nor `--iss` was given,
+the report warns that a token from any tenant would have passed. A Microsoft Graph token
+cannot be verified outside Graph, because its signature covers a hash of the `nonce`
+header: the report says that such a failure is expected.
 
 ## Decrypt a token
 
@@ -137,7 +209,7 @@ key could have made it. A wrong key exits with code 3 and names the reason.
 # Sign with a private key; the algorithm defaults to one that suits the key
 jwtd encode --key private.pem --sub alice --aud api://orders --exp 1h
 # Choose the algorithm, add claims and headers, and read base claims from a file
-jwtd encode --key ec-p256k.pem --alg ES256K --payload @claims.json --claim roles='["admin"]' --kid k1
+jwtd encode --key ec-p256k.pem --alg ES256K --payload @claims.json --claim 'roles:=["admin"]' --kid k1
 # Sign with an HMAC secret from the environment (at least 32 bytes for HS256)
 jwtd encode --secret-env JWT_SECRET --alg HS512 --iss https://issuer.example --no-exp
 # Sign, then encrypt to a recipient's public key or certificate (a nested JWT)
@@ -150,7 +222,9 @@ jwtd encode --key private.pem --encrypt-password-env JWE_PASSWORD
 Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK, ML-DSA AKP keys included),
 `--key-password-env NAME`,
 `--secret-env NAME`, `--secret-file FILE`, `--secret-encoding`, `--payload JSON|@FILE|-`,
-`--claim NAME=VALUE` and `--header NAME=VALUE` (values are read as JSON when they parse),
+`--claim` and `--header` (repeatable; `NAME=TEXT` always sets text, `NAME:=JSON` sets a
+number, `true`, `false`, `null`, a list or an object, and dotted names such as `extn.dept`
+stay one claim),
 `--iss`, `--sub`, `--aud` (repeatable), `--jti`, `--kid`, `--typ`, `--exp DURATION`
 (for example `15m`, `2h`, `7d`; default from configuration), `--no-exp`, `--nbf DURATION`,
 `--no-iat`, `--encrypt-to FILE` (public key, certificate, public JWK or shared `oct` JWK),
@@ -181,7 +255,8 @@ available through MCP.
   [Kiro CLI MCP configuration documentation](https://kiro.dev/docs/cli/mcp/configuration/).
 
 Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem,
-audience, issuer, leeway_seconds)` and, when `mcp.allow_clipboard` is `true`,
+audience, issuer, leeway_seconds, tenant, required_claims, expected_claims)` and, when
+`mcp.allow_clipboard` is `true`,
 `decode_jwt_from_clipboard()`. All are read only and return the same report as `jwtd --json`.
 `verify_jwt` takes public keys only: a private key is refused, and symmetric (`oct`) members
 of a JWKS are skipped with a warning.
@@ -199,32 +274,37 @@ accepts only its own address and `localhost` on its own port as `Host` and `Orig
 
 ## Configuration
 
-`jwtd config path` prints the user file location (`JWTSCOPE_CONFIG` overrides it) and
-`jwtd config show` prints the effective configuration. Every key is optional; unknown keys
-are rejected.
+`jwtd config init` writes a commented configuration file that only you can read (mode 600,
+in a folder with mode 700): remove the `#` in front of a setting to change it. It never
+replaces a file unless you add `--force`, and `--path FILE` writes elsewhere. `jwtd config
+path` prints the user file location (`JWTSCOPE_CONFIG` overrides it) and `jwtd config show`
+prints the effective configuration. Every key is optional; unknown keys are rejected.
 
 ```yaml
 output:
   format: text            # text | json
   colour: auto            # auto | always | never
-  timezone: utc           # utc | local | +HH:MM
+  timezone: utc           # utc | local | +HH:MM | an IANA name such as Europe/London
+  summary: true           # show the Summary section in text output
 limits:
   max_token_bytes: 65536
   max_key_file_bytes: 1048576
-time_claims: [exp, nbf, iat, auth_time, updated_at]
+time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
   leeway_seconds: 0
   require_exp: true
   enforce_minimum_key_length: true
-  allowed_algorithms: [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512,
-                       EdDSA, Ed25519, Ed448, ML-DSA-44, ML-DSA-65, ML-DSA-87, HS256, HS384, HS512]
+  allowed_algorithms:
+    [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, Ed25519, Ed448,
+     ML-DSA-44, ML-DSA-65, ML-DSA-87, HS256, HS384, HS512]
+  required_claims: []     # NAME, NAME=TEXT or NAME:=JSON, as --require-claim
 jwe:
-  allowed_key_algorithms: [RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512, ECDH-ES,
-                           ECDH-ES+A128KW, ECDH-ES+A192KW, ECDH-ES+A256KW, A128KW, A192KW, A256KW,
-                           A128GCMKW, A192GCMKW, A256GCMKW, dir, PBES2-HS256+A128KW,
-                           PBES2-HS384+A192KW, PBES2-HS512+A256KW]
+  allowed_key_algorithms:
+    [RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512, ECDH-ES, ECDH-ES+A128KW, ECDH-ES+A192KW,
+     ECDH-ES+A256KW, A128KW, A192KW, A256KW, A128GCMKW, A192GCMKW, A256GCMKW, dir,
+     PBES2-HS256+A128KW, PBES2-HS384+A192KW, PBES2-HS512+A256KW]
   allowed_content_algorithms: [A128GCM, A192GCM, A256GCM, A128CBC-HS256, A192CBC-HS384, A256CBC-HS512]
-  allow_rsa1_5_decrypt: true  # decryption only; RSA1_5 is never used to encrypt
+  allow_rsa1_5_decrypt: true   # accepted with a warning; never used to encrypt
 encode:
   default_algorithm: RS256
   default_lifetime_seconds: 3600
@@ -238,6 +318,8 @@ mcp:
 logging:
   level: WARNING
 claims: {}                # extra claim labels, for example dept: Department
+claim_values: {}          # value descriptions, for example dept: {"4711": Finance}
+profiles: []              # extra issuer profiles, tried before the packaged ones
 ```
 
 `jwtd completion bash|zsh|fish` prints a shell completion script for both command names.
@@ -247,10 +329,11 @@ claims: {}                # extra claim labels, for example dept: Department
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Input is not a decodable token |
+| 1 | Input is not a decodable token, or a `--get` value is missing |
 | 2 | Usage error |
 | 3 | Verification or decryption failed |
 | 4 | Key, configuration or input source error |
+| 5 | Token expired or not yet valid (`--require-active`) |
 | 70 | Internal error; run again with `--debug` for details |
 | 130 | Interrupted |
 | 141 | Output closed early by the reader, for example `jwtd ... \| head -1` |

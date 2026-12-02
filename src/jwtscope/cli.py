@@ -20,9 +20,10 @@ import yaml
 
 from jwtscope import cli_common
 from jwtscope.cli_common import (
+    OutputChoices,
     config_option,
-    emit_report,
     load_cfg,
+    present,
     token_options,
     write_out,
 )
@@ -31,6 +32,7 @@ from jwtscope.config import (
     CONFIG_FILE_NAME,
     default_config_dir,
     user_config_path,
+    write_config_file,
 )
 from jwtscope.constants import (
     APP_NAME,
@@ -154,20 +156,20 @@ def cli(ctx: click.Context) -> None:
 def decode(
     token: str | None,
     clipboard: bool,
-    as_json: bool,
     tz_name: str | None,
-    no_colour: bool,
     config_path: Path | None,
+    choices: OutputChoices,
 ) -> None:
     """Decode a token without verifying it.
 
     TOKEN may be omitted: the token is then read from a pipe, or from a hidden
-    prompt on a terminal. Use - to read standard input explicitly.
+    prompt on a terminal. Use - to read standard input explicitly, and @FILE to
+    read a file.
     """
     cfg = load_cfg(config_path)
     now = datetime.now(UTC)
     decoded = cli_common.decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
-    emit_report(decoded["report"], cfg, as_json=as_json, no_colour=no_colour)
+    present(decoded["report"], cfg, choices)
 
 
 cli.add_command(verify)
@@ -203,7 +205,27 @@ def mcp_command(
 
 @cli.group("config")
 def config_group() -> None:
-    """Show the effective configuration or its location."""
+    """Create, show or locate the configuration file."""
+
+
+def _config_location() -> Path:
+    return user_config_path(os.environ) or default_config_dir() / CONFIG_FILE_NAME
+
+
+@config_group.command("init")
+@click.option(
+    "--path",
+    "target",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Write here instead of the user configuration file.",
+)
+@click.option("--force", is_flag=True, help="Replace a file that already exists.")
+def config_init(target: Path | None, force: bool) -> None:
+    """Write a commented configuration file that only you can read."""
+    path = target or _config_location()
+    write_config_file(path, force=force)
+    write_out(str(path))
+    click.echo("(written; remove the # in front of a setting to change it)", err=True)
 
 
 @config_group.command("show")
@@ -217,7 +239,7 @@ def config_show(config_path: Path | None) -> None:
 @config_group.command("path")
 def config_path_command() -> None:
     """Print the location of the user configuration file."""
-    path = user_config_path(os.environ) or default_config_dir() / CONFIG_FILE_NAME
+    path = _config_location()
     state = "exists" if path.is_file() else "not present"
     write_out(str(path))
     click.echo(f"({state})", err=True)

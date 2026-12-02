@@ -4,6 +4,7 @@ The packaged ``defaults.yaml`` is overridden by a user file (``JWTSCOPE_CONFIG``
 ``<app dir>/config.yaml``), which command line options override in turn.
 """
 
+import functools
 import os
 import re
 from collections.abc import Callable, Mapping
@@ -14,11 +15,21 @@ from typing import Any, Final, TypedDict, cast
 import click
 import yaml
 
+from jwtscope import profiles
+from jwtscope.claimspec import parse_requirement
 from jwtscope.constants import APP_NAME, ENV_CONFIG_PATH
 from jwtscope.errors import ConfigError
 from jwtscope.keys import ALL_KEY_MANAGEMENT, ALL_SIGNING, CONTENT_KEY_BYTES
+from jwtscope.timezones import ZONE_HELP, is_timezone
 
 CONFIG_FILE_NAME: Final = "config.yaml"
+TEMPLATE_HEADER: Final = """\
+# jwtscope configuration, written by jwtd config init. Every setting is commented out and
+# shows its default: remove the # in front of a setting and of its section to change it.
+# jwtd config show prints the effective configuration.
+"""
+PRIVATE_FILE_MODE: Final = 0o600
+PRIVATE_DIR_MODE: Final = 0o700
 
 SIGNING_ALGORITHMS: Final = ALL_SIGNING
 RSA1_5: Final = "RSA1_5"
@@ -29,14 +40,15 @@ _FORMATS: Final = ("text", "json")
 _COLOURS: Final = ("auto", "always", "never")
 _TRANSPORTS: Final = ("stdio", "streamable-http")
 _LEVELS: Final = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-_TZ_PATTERN: Final = re.compile(r"^(utc|local|[+-]\d{2}:\d{2})$", re.IGNORECASE)
-_CLAIM_PATTERN: Final = re.compile(r"^\S{1,128}$")
+_CLAIM_PATTERN: Final = re.compile(r"^\S{1,256}$")
+_FREE_MAPPINGS: Final = ("claims", "claim_values")
 
 
 class OutputConfig(TypedDict):
     format: str
     colour: str
     timezone: str
+    summary: bool
 
 
 class LimitsConfig(TypedDict):
@@ -49,6 +61,7 @@ class VerifyConfig(TypedDict):
     require_exp: bool
     enforce_minimum_key_length: bool
     allowed_algorithms: list[str]
+    required_claims: list[str]
 
 
 class JweConfig(TypedDict):
@@ -85,6 +98,20 @@ class Config(TypedDict):
     mcp: McpConfig
     logging: LoggingConfig
     claims: dict[str, str]
+    claim_values: dict[str, dict[str, str]]
+    profiles: list[dict[str, Any]]
+
+
+class Knowledge(TypedDict):
+    """What jwtscope knows about algorithms, claims, values and issuers, packaged and configured."""
+
+    algorithms: dict[str, dict[str, str]]
+    claim_labels: dict[str, str]
+    custom_labels: dict[str, str]
+    claim_values: dict[str, dict[str, str]]
+    profiles: list[Mapping[str, Any]]
+    summary_claims: Mapping[str, Any]
+    token_kinds: list[Mapping[str, Any]]
 
 
 def default_config_dir() -> Path:
@@ -98,9 +125,14 @@ def user_config_path(env: Mapping[str, str]) -> Path | None:
     return Path(value).expanduser() if value else None
 
 
+@functools.cache
+def _packaged_text(name: str) -> str:
+    return resources.files("jwtscope").joinpath(name).read_text(encoding="utf-8")
+
+
 def _read_packaged(name: str) -> Any:
-    text = resources.files("jwtscope").joinpath(name).read_text(encoding="utf-8")
-    return yaml.safe_load(text)
+    """Parse a packaged YAML file afresh, so callers may change what they get."""
+    return yaml.safe_load(_packaged_text(name))
 
 
 def _read_yaml_file(path: Path) -> Any:
@@ -123,9 +155,9 @@ def _merge(
         dotted = f"{prefix}{key}"
         if key not in base:
             raise ConfigError(f"unknown configuration key {dotted}")
-        if key == "claims":
+        if key in _FREE_MAPPINGS:
             if not isinstance(value, Mapping):
-                raise ConfigError("claims must be a mapping of claim name to label")
+                raise ConfigError(f"{key} must be a mapping keyed by claim name")
             merged[key] = {**base[key], **value}
         elif isinstance(base[key], Mapping) and not prefix:
             if not isinstance(value, Mapping):
@@ -148,10 +180,8 @@ def _is_int(value: object) -> bool:
 def _check_output(section: Mapping[str, Any]) -> None:
     _expect(section["format"] in _FORMATS, f"output.format must be one of {', '.join(_FORMATS)}")
     _expect(section["colour"] in _COLOURS, f"output.colour must be one of {', '.join(_COLOURS)}")
-    _expect(
-        isinstance(section["timezone"], str) and bool(_TZ_PATTERN.match(section["timezone"])),
-        "output.timezone must be utc, local or an offset such as +02:00",
-    )
+    _expect(is_timezone(section["timezone"]), f"output.timezone is not a time zone; {ZONE_HELP}")
+    _expect(isinstance(section["summary"], bool), "output.summary must be true or false")
 
 
 def _check_limits(section: Mapping[str, Any]) -> None:
@@ -195,6 +225,16 @@ def _check_verify(section: Mapping[str, Any]) -> None:
     for key in ("require_exp", "enforce_minimum_key_length"):
         _expect(isinstance(section[key], bool), f"verify.{key} must be true or false")
     _check_algorithms(section["allowed_algorithms"], "verify.allowed_algorithms")
+    required = section["required_claims"]
+    _expect(
+        isinstance(required, list) and all(isinstance(r, str) for r in required),
+        "verify.required_claims must be a list such as [tid, scp=orders.read, acct:=0]",
+    )
+    for spec in required:
+        try:
+            parse_requirement(spec)
+        except ConfigError as exc:
+            raise ConfigError(f"verify.required_claims: {exc}") from None
 
 
 def _check_jwe(section: Mapping[str, Any]) -> None:
@@ -256,6 +296,24 @@ def _check_claims(values: Mapping[str, Any]) -> None:
         )
 
 
+def _check_claim_values(values: Mapping[str, Any]) -> None:
+    for claim, table in values.items():
+        _expect(
+            isinstance(claim, str) and bool(_CLAIM_PATTERN.match(claim)),
+            f"claim_values key {claim!r} must be a claim name",
+        )
+        _expect(
+            isinstance(table, Mapping)
+            and all(isinstance(k, str | int | bool) for k in table)
+            and all(isinstance(v, str) for v in table.values()),
+            f"claim_values.{claim} must map each value to a text description",
+        )
+
+
+def _check_profiles(values: object) -> None:
+    profiles.check_profiles(values, "profiles")
+
+
 _SECTION_CHECKS: Final[dict[str, Callable[[Any], None]]] = {
     "output": _check_output,
     "limits": _check_limits,
@@ -266,6 +324,8 @@ _SECTION_CHECKS: Final[dict[str, Callable[[Any], None]]] = {
     "mcp": _check_mcp,
     "logging": _check_logging,
     "claims": _check_claims,
+    "claim_values": _check_claim_values,
+    "profiles": _check_profiles,
 }
 
 
@@ -300,10 +360,70 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
     return validate_config(_merge(defaults, user))
 
 
+def config_template() -> str:
+    """The packaged defaults with every line commented out, under a short explanation."""
+    lines = _packaged_text("defaults.yaml").splitlines()
+    body = [f"# {line}" if line.strip() else "" for line in lines if not line.startswith("#")]
+    return TEMPLATE_HEADER + "\n" + "\n".join(body) + "\n"
+
+
+def write_config_file(path: Path, *, force: bool = False) -> None:
+    """Write :func:`config_template` to ``path``, readable and writable only by its owner.
+
+    An existing file is replaced only with ``force``.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL)
+    try:
+        path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise ConfigError(f"cannot create the folder {path.parent}: {reason}") from None
+    try:
+        handle = os.open(path, flags, PRIVATE_FILE_MODE)
+    except FileExistsError:
+        raise ConfigError(f"{path} already exists; add --force to replace it") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot write {path}: {exc.strerror or type(exc).__name__}") from None
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(config_template())
+    path.chmod(PRIVATE_FILE_MODE)
+
+
 def load_claim_glossary(cfg: Config) -> dict[str, str]:
     """Return claim labels: the packaged glossary with ``cfg['claims']`` merged over it."""
     packaged = cast(dict[str, str], _read_packaged("claims.yaml"))
     return {**packaged, **cfg["claims"]}
+
+
+def value_key(value: object) -> str:
+    """The text form of a claim value used to look up its description."""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def load_claim_values(cfg: Config) -> dict[str, dict[str, str]]:
+    """Return value descriptions: the packaged table with ``cfg['claim_values']`` over it."""
+    packaged = cast(dict[str, dict[str, str]], _read_packaged("claim_values.yaml"))
+    merged = {
+        claim: {value_key(k): v for k, v in table.items()} for claim, table in packaged.items()
+    }
+    for claim, table in cfg["claim_values"].items():
+        merged[claim] = {**merged.get(claim, {}), **{value_key(k): v for k, v in table.items()}}
+    return merged
+
+
+def load_knowledge(cfg: Config) -> Knowledge:
+    """Gather everything the reports know: algorithms, claim labels, values and profiles."""
+    return Knowledge(
+        algorithms=load_algorithm_glossary(),
+        claim_labels=cast(dict[str, str], _read_packaged("claims.yaml")),
+        custom_labels=dict(cfg["claims"]),
+        claim_values=load_claim_values(cfg),
+        profiles=profiles.load_profiles(cfg["profiles"]),
+        summary_claims=profiles.load_summary_claims(),
+        token_kinds=profiles.load_token_kinds(),
+    )
 
 
 def load_algorithm_glossary() -> dict[str, dict[str, str]]:

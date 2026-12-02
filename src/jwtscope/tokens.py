@@ -3,19 +3,69 @@
 import base64
 import binascii
 import json
+import math
 import re
 from typing import Any, Final, Literal, TypedDict
 
 from jwtscope.errors import TokenFormatError
 
 TOKEN_RESPONSE_KEYS: Final = ("access_token", "id_token", "token")
+MAX_JSON_DEPTH: Final = 100  # lists and objects nested deeper than this are refused
 
 _BOM: Final = "﻿"
+INVISIBLE: Final = frozenset("\u00ad\u180e\u200b\u200c\u200d\u2060\ufeff")
 _AUTH_PREFIX: Final = re.compile(r"^authorization\s*:\s*", re.IGNORECASE)
 _BEARER_PREFIX: Final = re.compile(r"^(bearer|dpop|jwt)\s+", re.IGNORECASE)
 _QUOTES: Final = (('"', '"'), ("'", "'"), ("`", "`"))
 _WHITESPACE: Final = re.compile(r"\s+")
 _B64URL: Final = re.compile(r"^[A-Za-z0-9_\-+/]*={0,2}$")
+
+
+class NumberRangeError(ValueError):
+    """A JSON number that RFC 8259 does not allow or that no double can hold."""
+
+
+def _no_constant(name: str) -> Any:
+    raise NumberRangeError(f"{name} is not a JSON number")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise NumberRangeError(f"the number {text[:24]} is out of range")
+    return value
+
+
+def _too_deep() -> ValueError:
+    return ValueError(f"JSON is nested too deeply (more than {MAX_JSON_DEPTH} levels)")
+
+
+def _check_depth(value: Any) -> None:
+    """Refuse lists and objects nested more than ``MAX_JSON_DEPTH`` levels deep.
+
+    Checked after parsing and without recursion, so the limit is the same whatever stack the
+    interpreter has, and code that walks the value later cannot run out of stack."""
+    pending: list[tuple[Any, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise _too_deep()
+        children = item.values() if isinstance(item, dict) else item
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
+def loads_json(text: str | bytes, **options: Any) -> Any:
+    """Parse JSON as RFC 8259 defines it: ``NaN``, ``Infinity`` and numbers beyond the range
+    of a double are refused, because they cannot be written back as JSON. Nesting deeper
+    than ``MAX_JSON_DEPTH`` is a ``ValueError`` too, so every caller handles all bad input
+    in one place."""
+    try:
+        value = json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
+    except RecursionError:
+        raise _too_deep() from None
+    if isinstance(value, (dict, list)):
+        _check_depth(value)
+    return value
 
 
 class ParsedToken(TypedDict):
@@ -31,10 +81,8 @@ def _from_token_response(text: str) -> str | None:
     if not text.startswith("{"):
         return None
     try:
-        document = json.loads(text)
+        document = loads_json(text)  # an object, since the text starts with {
     except ValueError:
-        return None
-    if not isinstance(document, dict):
         return None
     for key in TOKEN_RESPONSE_KEYS:
         value = document.get(key)
@@ -48,6 +96,27 @@ def _strip_quotes(text: str) -> str:
         if len(text) >= 2 and text.startswith(opening) and text.endswith(closing):
             return text[1:-1]
     return text
+
+
+def strip_invisible(text: str) -> tuple[str, int]:
+    """Remove the invisible characters that chat and mail clients put into long words (zero
+    width spaces and joiners, soft hyphens, byte order marks); also return how many."""
+    kept = "".join(ch for ch in text if ch not in INVISIBLE)
+    return kept, len(text) - len(kept)
+
+
+def prepare_token(raw: str) -> tuple[str, list[str]]:
+    """The bare token from pasted text, with a warning when invisible characters were
+    removed: copying added them, and no token contains them."""
+    text, removed = strip_invisible(raw)
+    warnings: list[str] = []
+    if removed:
+        noun = "character" if removed == 1 else "characters"
+        warnings.append(
+            f"removed {removed} invisible {noun} (zero width spaces, soft hyphens or byte "
+            "order marks) that copying added to the token"
+        )
+    return extract_token(text), warnings
 
 
 def extract_token(raw: str) -> str:
@@ -96,8 +165,10 @@ def _decode_json(raw: bytes, part: str, warnings: list[str]) -> Any:
     except UnicodeDecodeError:
         raise TokenFormatError(f"{part} is not UTF-8 text") from None
     try:
-        value = json.loads(text, object_pairs_hook=_duplicate_detector(duplicates))
-    except (ValueError, RecursionError):
+        value = loads_json(text, object_pairs_hook=_duplicate_detector(duplicates))
+    except NumberRangeError as exc:
+        raise TokenFormatError(f"{part} is not valid JSON: {exc}") from None
+    except ValueError:
         raise TokenFormatError(f"{part} is not valid JSON") from None
     if duplicates:
         names = ", ".join(sorted(set(duplicates)))
@@ -139,8 +210,7 @@ def _parse_content(raw: bytes, warnings: list[str]) -> tuple[dict[str, Any] | No
         except TokenFormatError:
             warnings.append("payload looks like JSON but does not parse")
             return None, text
-        if isinstance(value, dict):
-            return value, None
+        return value, None  # JSON text that starts with { is an object
     warnings.append("payload is not a JSON object; shown as text")
     return None, text
 

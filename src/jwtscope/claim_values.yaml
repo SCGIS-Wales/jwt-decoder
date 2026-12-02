@@ -1,0 +1,113 @@
+# Descriptions of claim values, shown beside a claim and used in the Summary.
+# Each claim names its source. Add your own under claim_values: in the configuration.
+
+acct:
+  # https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference
+  "0": member of the tenant
+  "1": guest
+
+appidacr:
+  # https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference
+  "0": public client, no credential
+  "1": client secret
+  "2": certificate
+
+azpacr:
+  # https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference
+  "0": public client, no credential
+  "1": client secret
+  "2": certificate
+
+apptype:
+  # AD FS access tokens: https://learn.microsoft.com/en-us/windows-server/identity/ad-fs/overview/ad-fs-openid-connect-oauth-concepts
+  Public: public client, cannot keep a secret
+  Confidential: confidential client, holds a credential
+
+idtyp:
+  # https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference
+  app: application only, no user
+  user: user
+
+authmethod: &authentication_methods
+  # AD FS authentication method references. SAML 2.0 authentication context classes:
+  # https://docs.oasis-open.org/security/saml/v2.0/saml-authn-context-2.0-os.pdf
+  # Microsoft authentication method URIs (System.Security.Claims.AuthenticationMethods):
+  # https://learn.microsoft.com/en-us/dotnet/api/system.security.claims.authenticationmethods
+  urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport: password over a protected connection
+  urn:oasis:names:tc:SAML:2.0:ac:classes:Password: password
+  urn:oasis:names:tc:SAML:2.0:ac:classes:X509: certificate
+  urn:oasis:names:tc:SAML:2.0:ac:classes:Kerberos: Kerberos
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/password: password
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/windows: Windows integrated authentication
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/kerberos: Kerberos
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/x509: certificate
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/tlsclient: certificate (TLS client authentication)
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/smartcard: smart card
+  http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/hardwaretoken: hardware token
+  # AD FS multiple factor authentication:
+  # https://learn.microsoft.com/en-us/windows-server/identity/ad-fs/operations/configure-additional-authentication-methods-for-ad-fs
+  http://schemas.microsoft.com/claims/multipleauthn: multiple factor authentication
+
+# The same values under the claim type URIs that AD FS can issue.
+"http://schemas.microsoft.com/claims/authnmethodsreferences": *authentication_methods
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/authenticationmethod": *authentication_methods
+
+amr:
+  <<: *authentication_methods
+  # RFC 8176 section 2: https://www.rfc-editor.org/rfc/rfc8176#section-2
+  face: facial recognition
+  fpt: fingerprint
+  geo: geolocation
+  hwk: hardware key
+  iris: iris scan
+  kba: knowledge based authentication
+  mca: multiple channel authentication
+  mfa: multiple factor authentication
+  otp: one time password
+  pin: PIN
+  pwd: password
+  rba: risk based authentication
+  retina: retina scan
+  sc: smart card
+  sms: text message confirmation
+  swk: software key
+  tel: telephone call confirmation
+  user: user presence test
+  vbm: voice biometrics
+  wia: Windows integrated authentication
+  # Microsoft Entra ID additions:
+  # https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference
+  rsa: proof of an RSA key, for example Microsoft Authenticator or Windows Hello
+  fed: federated identity provider
+  ngcmfa: multiple factor authentication, for provisioning an advanced credential
+  wiaormfa: Windows integrated or multiple factor authentication
+  none: no authentication
+
+wids:
+  # Directory role template identifiers:
+  # https://learn.microsoft.com/en-us/entra/identity/role-based-access-control/permissions-reference
+  62e90394-69f5-4237-9190-012177145e10: Global Administrator
+  f2ef992c-3afb-46b9-b7cf-a126ee74c451: Global Reader
+  9b895d92-2cd3-44c7-9d02-a6ac2d5ea5c3: Application Administrator
+  158c047a-c907-4556-b7ef-446551a6b5f7: Cloud Application Administrator
+  fe930be7-5e62-47db-91af-98c3a49a38b1: User Administrator
+  fdd7a751-b60b-444a-984c-02652fe8fa1c: Groups Administrator
+  194ae4cb-b126-40b2-bd5b-6091b380977d: Security Administrator
+  5d6b6bb7-de71-4623-b4af-96380a352509: Security Reader
+  729827e3-9c14-49f7-bb1b-9608f156bbb8: Helpdesk Administrator
+  966707d0-3269-4727-9be2-8c3a10f19b9d: Password Administrator
+  e8611ab8-c189-46e8-94e1-60213ab1f814: Privileged Role Administrator
+  7be44c8a-adaf-4e2a-84d6-ab2649e08a13: Privileged Authentication Administrator
+  c4e39bd9-1100-46d3-8c65-fb160da0071f: Authentication Administrator
+  29232cdf-9323-42fd-ade2-1d097af3e4de: Exchange Administrator
+  f28a1f50-f6e7-4571-818b-6a12f2af6b6c: SharePoint Administrator
+  69091246-20e8-4a56-aa4d-066075b2a7a8: Teams Administrator
+  3a2c62db-5318-420d-8d74-23affee5d9d5: Intune Administrator
+  b0f54661-2d74-4c50-afa3-1ec803f12efe: Billing Administrator
+  b1be1c3e-b65d-4f19-8427-f6fa0d97feb9: Conditional Access Administrator
+  17315797-102d-40b4-93e0-432062caca18: Compliance Administrator
+  88d8e3e3-8f55-4a1e-953a-9b9898b8876b: Directory Readers
+  9360feb5-f418-4baa-8175-e2a00bac4301: Directory Writers
+  95e79109-95c0-4d8e-aee3-d01accf2d47b: Guest Inviter
+  4a5d8f65-41da-4de4-8968-e035b65339cf: Reports Reader
+

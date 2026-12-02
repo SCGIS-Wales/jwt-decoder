@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import time
 from datetime import UTC, datetime
@@ -10,13 +11,18 @@ import pytest
 from jwtscope.cli import main
 from jwtscope.config import Config
 from jwtscope.constants import EXIT_INPUT_ERROR, EXIT_OK, EXIT_USAGE, EXIT_VERIFY_FAILED
-from jwtscope.errors import KeyMaterialError, VerificationError
+from jwtscope.errors import ConfigError, KeyMaterialError, VerificationError
 from jwtscope.keys import load_key_file
+from jwtscope.profiles import load_profiles
 from jwtscope.verify import (
     CHECK_NAMES,
     ClaimRequirement,
+    _claims_of,
+    claim_requirements,
     failed_result,
     options_from_config,
+    same_json,
+    tenant_issuers,
     validate_claims,
     verify_token,
 )
@@ -542,3 +548,96 @@ def test_decryption_options_on_a_signed_token_are_noted(
 def test_loaded_verification_key_list(rsa_keys: KeyFiles) -> None:
     loaded = load_key_file(rsa_keys.jwks, 1 << 20, "verify")
     assert [k["kid"] for k in loaded["keys"]] == ["k1"]
+
+
+# ---- JSON equality, tenants and claim requirements ----
+
+
+@pytest.mark.parametrize(
+    ("left", "right", "same"),
+    [
+        (1, 1.0, True),
+        (True, True, True),
+        (True, 1, False),
+        (0, False, False),
+        ("1", 1, False),
+        (None, None, True),
+        ([1, [True]], [1.0, [True]], True),
+        ([1, 2], [1], False),
+        ([1], [True], False),
+        ({"a": [1]}, {"a": [1.0]}, True),
+        ({"a": 1}, {"b": 1}, False),
+        ({"a": 1}, {"a": True}, False),
+        ({"a": 1}, [1], False),
+    ],
+)
+def test_same_json(left: Any, right: Any, same: bool) -> None:
+    assert same_json(left, right) is same
+    assert same_json(right, left) is same
+
+
+def test_tenant_issuers_cover_every_entra_issuer_once() -> None:
+    tenant = "72F988BF-86F1-41AF-91AB-2D7CD011DB47"
+    issuers = tenant_issuers([tenant, tenant.lower()], load_profiles())
+    lower = tenant.lower()
+    assert f"https://login.microsoftonline.com/{lower}/v2.0" in issuers
+    assert f"https://sts.windows.net/{lower}/" in issuers
+    assert len(issuers) == len(set(issuers))
+    assert tenant_issuers([], load_profiles()) == []
+    with pytest.raises(ValueError, match=re.escape("'contoso.com' is not a tenant ID")):
+        tenant_issuers(["contoso.com"], load_profiles())
+
+
+def test_claim_requirements_join_configuration_options_and_expected_values(cfg: Config) -> None:
+    configured: Config = {**cfg, "verify": {**cfg["verify"], "required_claims": ["tid"]}}
+    found = claim_requirements(configured, ["scp=read"], {"acct": 0})
+    assert found == [
+        ClaimRequirement(name="tid", mode="present", value=None),
+        ClaimRequirement(name="scp", mode="equals", value="read"),
+        ClaimRequirement(name="acct", mode="json", value=0),
+    ]
+    assert claim_requirements(cfg) == []
+    with pytest.raises(ConfigError, match="has no claim name"):
+        claim_requirements(cfg, ["=x"])
+
+
+def test_a_claim_with_several_requirements_keeps_its_first_failure(cfg: Config) -> None:
+    requirements = [
+        ClaimRequirement(name="scp", mode="equals", value="write"),
+        ClaimRequirement(name="scp", mode="equals", value="read"),
+    ]
+    checks = _checks({"exp": STAMP + 60, "scp": "read"}, cfg, required_claims=requirements)
+    assert checks["claim scp"] == "failed: claim scp does not contain 'write'"
+    passing = list(reversed(requirements))
+    checks = _checks({"exp": STAMP + 60, "scp": "read"}, cfg, required_claims=passing)
+    assert checks["claim scp"] == "failed: claim scp does not contain 'write'"
+
+
+def test_time_beyond_any_date_fails_with_a_reason(cfg: Config) -> None:
+    assert _checks({"exp": 10**400}, cfg)["exp"] == "failed: exp is out of range for a date"
+    assert _checks({"exp": 1e300}, cfg)["exp"] == "failed: exp is out of range for a date"
+
+
+@pytest.mark.parametrize(
+    ("payload", "claims"),
+    [
+        (b'{"a": 1}', {"a": 1}),
+        (b"[1]", None),
+        (b"not json", None),
+        (b"\xff\xfe", None),
+        (b'{"n": NaN}', None),
+        (b"[" * 100_000, None),
+    ],
+)
+def test_claims_of_a_verified_payload(payload: bytes, claims: dict[str, Any] | None) -> None:
+    assert _claims_of(payload) == claims
+
+
+def test_bad_claim_requirement_is_a_usage_error(
+    rsa_keys: KeyFiles, token: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    key = str(rsa_keys.public_pem)
+    assert main(["verify", token, "--key", key, "--require-claim", "=x"]) == EXIT_USAGE
+    assert "has no claim name before the =" in capsys.readouterr().err
+    assert main(["verify", token, "--key", key, "--tenant", "contoso.com"]) == EXIT_USAGE
+    assert "is not a tenant ID" in capsys.readouterr().err

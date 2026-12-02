@@ -1,6 +1,7 @@
 # Short labels for claim names. RFC 7519 registered claims, OpenID Connect,
-# OAuth 2.0 (RFC 8693, RFC 9068), and common Microsoft Entra ID, Okta, Auth0,
-# Keycloak, Google and AWS Cognito claims.
+# OAuth 2.0 (RFC 8693, RFC 9068), and common Microsoft Entra ID, AD FS, Okta, Auth0,
+# Keycloak, Google and Amazon Cognito claims. Claims not listed here are shown as
+# custom claims; label your own under claims: in the configuration.
 iss: Issuer
 sub: Subject
 aud: Audience
@@ -64,7 +65,53 @@ aio: Session data (internal)
 wids: Directory role templates
 xms_cc: Client capabilities
 xms_tcdt: Tenant creation time
-hasgroups: Has groups
+hasgroups: Group overage (groups replaced by a Graph link)
+_claim_names: Distributed claims (group overage)
+_claim_sources: Distributed claim sources
+acct: Account status
+idtyp: Token type (application or user)
+app_displayname: Application name
+ctry: Country
+tenant_ctry: Tenant country
+tenant_region_scope: Tenant region
+login_hint: Login hint
+onprem_sid: On premises security identifier
+pwd_exp: Password expiry
+pwd_url: Password change page
+verified_primary_email: Verified primary email
+verified_secondary_email: Verified secondary email
+xms_pdl: Preferred data location
+xms_tpl: Tenant preferred language
+xms_mirid: Managed identity resource
+xms_az_rid: Azure resource
+xms_ftd: Front door
+in_corp: Inside the corporate network
+deviceid: Device identifier
+tfp: User flow (policy)
+# AD FS (short names and claim type URIs)
+apptype: Application type
+authmethod: Authentication method
+clientip: Client IP address
+group: Groups
+role: Roles
+winaccountname: Windows account name
+primarysid: Primary security identifier
+groupsid: Group security identifiers
+commonname: Common name
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname": Windows account name
+"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/upn": User principal name
+"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/emailaddress": Email
+"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/name": Name
+"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/givenname": Given name
+"http://schemas.xmlsoap.org/ws/2005/05/identity/claims/surname": Surname
+"http://schemas.xmlsoap.org/claims/Group": Groups
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/role": Roles
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/groupsid": Group security identifiers
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/primarysid": Primary security identifier
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/authenticationmethod": Authentication method
+"http://schemas.microsoft.com/ws/2008/06/identity/claims/authenticationinstant": Authenticated at
+"http://schemas.microsoft.com/claims/authnmethodsreferences": Authentication methods
+"http://schemas.microsoft.com/2012/01/requestcontext/claims/x-ms-client-ip": Client IP address
 # Okta, Auth0, Keycloak, Google, AWS Cognito
 cid: Client identifier
 uid: User identifier

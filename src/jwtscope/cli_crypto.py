@@ -15,15 +15,18 @@ from typing import Any, Final
 import click
 
 from jwtscope import cli_common
+from jwtscope.claimspec import parse_requirement
 from jwtscope.cli_common import (
     FILE,
     Decoded,
+    OutputChoices,
     add_warnings,
     canonical,
     config_option,
     emit_report,
     load_cfg,
     password_from_env,
+    present,
     token_options,
     write_out,
 )
@@ -32,14 +35,19 @@ from jwtscope.config import (
     KEY_MANAGEMENT_ALGORITHMS,
     SIGNING_ALGORITHMS,
     Config,
-    load_algorithm_glossary,
 )
 from jwtscope.constants import EXIT_OK, EXIT_VERIFY_FAILED
-from jwtscope.errors import TokenFormatError, VerificationError
+from jwtscope.errors import ConfigError, TokenFormatError, VerificationError
 from jwtscope.inputs import read_stream_bounded
 from jwtscope.keys import SECRET_ENCODINGS, KeyEntry, KeySet
+from jwtscope.profiles import tenant_id
 from jwtscope.redact import redact
-from jwtscope.report import Report, apply_verification, build_decrypted_report
+from jwtscope.report import (
+    Report,
+    apply_verification,
+    build_decrypted_report,
+    verification_notes,
+)
 from jwtscope.tokens import parse_plaintext, parse_token
 
 UTF8: Final = "utf8"
@@ -77,6 +85,22 @@ def secret_options(purpose: str) -> Callable[[Any], Any]:
         return func
 
     return apply
+
+
+def _tenant_ids(_ctx: click.Context, _param: click.Parameter, values: Sequence[str]) -> Any:
+    try:
+        return tuple(tenant_id(value) for value in values)
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from None
+
+
+def _requirements(_ctx: click.Context, _param: click.Parameter, values: Sequence[str]) -> Any:
+    try:
+        for value in values:
+            parse_requirement(value)
+    except ConfigError as exc:
+        raise click.BadParameter(str(exc)) from None
+    return tuple(values)
 
 
 def _one_secret(secret_env: str | None, secret_file: Path | None) -> None:
@@ -180,7 +204,7 @@ def open_encrypted(
         cfg,
         now,
         decoded["tz"],
-        load_algorithm_glossary(),
+        decoded["knowledge"],
         nested=nested,
         key_detail=describe(opened["key"]),
         notes=opened["warnings"],
@@ -221,6 +245,23 @@ def _fail(detail: str) -> int:
     "--iss", "issuers", multiple=True, metavar="ISS", help="Require this issuer (repeatable)."
 )
 @click.option(
+    "--tenant",
+    "tenants",
+    multiple=True,
+    metavar="TENANT_ID",
+    callback=_tenant_ids,
+    help="Accept the Microsoft Entra ID issuers (v1.0 and v2.0) of this tenant (repeatable).",
+)
+@click.option(
+    "--require-claim",
+    "required",
+    multiple=True,
+    metavar="CLAIM",
+    callback=_requirements,
+    help="Require a claim: NAME (present), NAME=TEXT (equal, or one of a list or of the "
+    "words of a claim such as scp) or NAME:=JSON (equal as JSON). Repeatable.",
+)
+@click.option(
     "--leeway", type=click.IntRange(min=0), metavar="SECONDS", help="Clock skew allowance."
 )
 @click.option("--ignore-exp", is_flag=True, help="Do not require or check exp.")
@@ -236,10 +277,9 @@ def _fail(detail: str) -> int:
 def verify(
     token: str | None,
     clipboard: bool,
-    as_json: bool,
     tz_name: str | None,
-    no_colour: bool,
     config_path: Path | None,
+    choices: OutputChoices,
     key_files: tuple[Path, ...],
     jwks_files: tuple[Path, ...],
     secret_env: str | None,
@@ -248,6 +288,8 @@ def verify(
     algs: tuple[str, ...],
     audiences: tuple[str, ...],
     issuers: tuple[str, ...],
+    tenants: tuple[str, ...],
+    required: tuple[str, ...],
     leeway: int | None,
     ignore_exp: bool,
     decrypt_key_files: tuple[Path, ...],
@@ -259,9 +301,11 @@ def verify(
     --secret-env or --secret-file. The algorithm must suit the key type: the token
     cannot choose it. An encrypted token is decrypted first with --decrypt-key or
     --decrypt-password-env, then its inner signature is verified. Exit status 3
-    means verification failed; the report shows why.
+    means verification failed; the report shows why. For Microsoft Entra ID, pin the
+    tenant with --tenant (or the issuer with --iss): every tenant shares the same keys.
     """
     from jwtscope import verify as verifier
+    from jwtscope.config import load_knowledge
 
     cfg = load_cfg(config_path)
     wanted = [canonical(a, SIGNING_ALGORITHMS) for a in algs]
@@ -279,13 +323,15 @@ def verify(
         if decrypt_key_files or decrypt_password_env
         else None
     )
+    profiles = load_knowledge(cfg)["profiles"]
     options = verifier.options_from_config(
         cfg,
         algorithms=wanted,
         audiences=audiences,
-        issuers=issuers,
+        issuers=[*issuers, *verifier.tenant_issuers(tenants, profiles)],
         leeway_seconds=leeway,
         ignore_exp=ignore_exp,
+        required_claims=verifier.claim_requirements(cfg, required),
     )
     now = datetime.now(UTC)
     decoded = cli_common.decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
@@ -320,9 +366,20 @@ def verify(
             header=decoded["parsed"]["header"],
             max_bytes=max_bytes,
         )
-    report = add_warnings(apply_verification(report, result), notes)
-    emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
-    return EXIT_OK if result["verified"] else _fail(result["detail"])
+    report = apply_verification(report, result)
+    report = add_warnings(report, [*notes, *verification_notes(report, decoded["knowledge"])])
+    if not result["verified"]:
+        if not choices["get"]:
+            emit_report(
+                report,
+                cfg,
+                as_json=choices["as_json"],
+                no_colour=choices["no_colour"],
+                no_summary=choices["no_summary"],
+            )
+        return _fail(result["detail"])
+    present(report, cfg, choices)
+    return EXIT_OK
 
 
 @click.command()
@@ -344,10 +401,9 @@ def verify(
 def decrypt(
     token: str | None,
     clipboard: bool,
-    as_json: bool,
     tz_name: str | None,
-    no_colour: bool,
     config_path: Path | None,
+    choices: OutputChoices,
     key_files: tuple[Path, ...],
     jwks_files: tuple[Path, ...],
     key_password_env: str | None,
@@ -386,7 +442,7 @@ def decrypt(
         )
     report, _ = open_encrypted(decoded, cfg, candidates["keys"], now)
     report = add_warnings(report, candidates["warnings"])
-    emit_report(report, cfg, as_json=as_json, no_colour=no_colour)
+    present(report, cfg, choices)
 
 
 @click.command()
@@ -407,8 +463,21 @@ def decrypt(
 @click.option("--key-password-env", metavar="NAME", help="Variable holding the key password.")
 @secret_options("an HMAC secret")
 @click.option("--payload", metavar="JSON|@FILE|-", help="Base claims object.")
-@click.option("--claim", "claims", multiple=True, metavar="NAME=VALUE", help="Set a claim.")
-@click.option("--header", "headers", multiple=True, metavar="NAME=VALUE", help="Set a header.")
+@click.option(
+    "--claim",
+    "claims",
+    multiple=True,
+    metavar="NAME=TEXT|NAME:=JSON",
+    help="Set a claim: NAME=TEXT sets text; NAME:=JSON sets a number, true, false, null, "
+    "a list or an object, for example roles:='[\"Admin\"]' (repeatable).",
+)
+@click.option(
+    "--header",
+    "headers",
+    multiple=True,
+    metavar="NAME=TEXT|NAME:=JSON",
+    help="Set a header member, typed as for --claim (repeatable).",
+)
 @click.option("--iss", help="Issuer claim.")
 @click.option("--sub", help="Subject claim.")
 @click.option("--aud", "audiences", multiple=True, help="Audience claim (repeatable).")
