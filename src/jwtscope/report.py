@@ -1,7 +1,13 @@
-"""Time analysis, token state and report building. Pure: never reads the clock."""
+"""Time analysis, token state and report building. Pure: never reads the clock.
+
+Schema 2 adds ``encryption`` and ``inner``. For an encrypted token the report
+describes the token as a whole: ``header`` is the outer (JWE) header, while the
+claims, times and status come from the decrypted claims, and ``signature`` describes
+the signed (JWS) layer inside, if there is one.
+"""
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any, Final, Literal, TypedDict, TypeGuard
 
@@ -9,7 +15,7 @@ from jwtscope.config import Config
 from jwtscope.errors import ConfigError
 from jwtscope.tokens import ParsedToken
 
-SCHEMA_VERSION: Final = 1
+SCHEMA_VERSION: Final = 2
 
 _OFFSET: Final = re.compile(r"^([+-])(\d{2}):(\d{2})$")
 _UNITS: Final = (("d", 86400), ("h", 3600), ("min", 60), ("s", 1))
@@ -35,6 +41,8 @@ class SignatureInfo(TypedDict):
     verified: bool
     detail: str
     checks: dict[str, str]
+    alg: str | None
+    kid: str | None
 
 
 class VerifyResult(TypedDict):
@@ -43,12 +51,31 @@ class VerifyResult(TypedDict):
     verified: bool
     detail: str
     checks: dict[str, str]
+    alg: str | None
+    kid: str | None
+
+
+class EncryptionInfo(TypedDict):
+    """The encrypted (JWE) layer: its algorithms and whether it was opened."""
+
+    decrypted: bool
+    alg: str | None
+    enc: str | None
+    kid: str | None
+    detail: str
 
 
 class AlgorithmInfo(TypedDict):
     alg: str | None
     enc: str | None
     description: str | None
+
+
+class InnerInfo(TypedDict):
+    """The signed token inside an encrypted one (a nested JWT)."""
+
+    header: dict[str, Any]
+    algorithm: AlgorithmInfo
 
 
 class Report(TypedDict):
@@ -61,6 +88,8 @@ class Report(TypedDict):
     times: dict[str, TimeInfo]
     status: TokenStatus
     signature: SignatureInfo
+    encryption: EncryptionInfo | None
+    inner: InnerInfo | None
     warnings: list[str]
 
 
@@ -183,18 +212,43 @@ def describe_algorithm(
     return AlgorithmInfo(alg=alg_text, enc=enc_text, description=description), warnings
 
 
-def build_report(
+UNSIGNED_WARNING: Final = (
+    "token is encrypted but not signed; anyone holding the recipient's public key could "
+    "have made it"
+)
+ENCRYPTED_PREFIX: Final = "payload is encrypted (JWE"
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _not_checked(present: bool, detail: str = "not checked") -> SignatureInfo:
+    return SignatureInfo(
+        present=present,
+        state="not_checked",
+        verified=False,
+        detail=detail,
+        checks={},
+        alg=None,
+        kid=None,
+    )
+
+
+def _assemble(
     parsed: ParsedToken,
     cfg: Config,
     now: datetime,
     tz: tzinfo,
-    algorithms: Mapping[str, Mapping[str, str]] | None = None,
+    *,
+    header: dict[str, Any],
+    algorithm: AlgorithmInfo,
+    signature: SignatureInfo,
+    encryption: EncryptionInfo | None,
+    inner: InnerInfo | None,
+    warnings: list[str],
 ) -> Report:
-    """Build the report for a parsed token at the instant ``now``."""
     claims = parsed["payload"]
-    warnings = list(parsed["warnings"])
-    algorithm, alg_warnings = describe_algorithm(parsed["header"], parsed["kind"], algorithms or {})
-    warnings.extend(alg_warnings)
     times: dict[str, TimeInfo] = {}
     if claims is not None:
         times, time_warnings = analyse_times(claims, cfg["time_claims"], now, tz)
@@ -203,20 +257,105 @@ def build_report(
     warnings.extend(status_warnings)
     return Report(
         schema_version=SCHEMA_VERSION,
-        kind=parsed["kind"],
-        header=parsed["header"],
+        kind=parsed["kind"] if encryption is None else "jwe",
+        header=header,
         algorithm=algorithm,
         claims=claims,
         payload_text=parsed["payload_text"],
         times=times,
         status=status,
-        signature=SignatureInfo(
-            present=parsed["signature_present"],
-            state="not_checked",
-            verified=False,
-            detail="not checked",
-            checks={},
-        ),
+        signature=signature,
+        encryption=encryption,
+        inner=inner,
+        warnings=warnings,
+    )
+
+
+def build_report(
+    parsed: ParsedToken,
+    cfg: Config,
+    now: datetime,
+    tz: tzinfo,
+    algorithms: Mapping[str, Mapping[str, str]] | None = None,
+) -> Report:
+    """Build the report for a parsed token at the instant ``now``."""
+    warnings = list(parsed["warnings"])
+    header = parsed["header"]
+    algorithm, alg_warnings = describe_algorithm(header, parsed["kind"], algorithms or {})
+    warnings.extend(alg_warnings)
+    encryption = None
+    if parsed["kind"] == "jwe":
+        encryption = EncryptionInfo(
+            decrypted=False,
+            alg=_text(header.get("alg")),
+            enc=_text(header.get("enc")),
+            kid=_text(header.get("kid")),
+            detail="not decrypted",
+        )
+    return _assemble(
+        parsed,
+        cfg,
+        now,
+        tz,
+        header=header,
+        algorithm=algorithm,
+        signature=_not_checked(parsed["signature_present"]),
+        encryption=encryption,
+        inner=None,
+        warnings=warnings,
+    )
+
+
+def build_decrypted_report(
+    outer: ParsedToken,
+    content: ParsedToken,
+    cfg: Config,
+    now: datetime,
+    tz: tzinfo,
+    algorithms: Mapping[str, Mapping[str, str]] | None = None,
+    *,
+    nested: bool,
+    key_detail: str,
+    notes: Sequence[str] = (),
+) -> Report:
+    """Build the report for a decrypted token.
+
+    ``content`` is the inner signed token of a nested JWT, or the decrypted claims
+    when the token was only encrypted. The signature is never reported as verified
+    here; :func:`apply_verification` does that once a signature is checked.
+    """
+    glossary = algorithms or {}
+    header = outer["header"]
+    algorithm, warnings = describe_algorithm(header, "jwe", glossary)
+    warnings = [w for w in outer["warnings"] if not w.startswith(ENCRYPTED_PREFIX)] + warnings
+    warnings.extend(notes)
+    inner = None
+    if nested:
+        inner_algorithm, inner_warnings = describe_algorithm(content["header"], "jws", glossary)
+        inner = InnerInfo(header=content["header"], algorithm=inner_algorithm)
+        warnings.extend(content["warnings"] + inner_warnings)
+        signature = _not_checked(content["signature_present"])
+    else:
+        warnings.extend(content["warnings"])
+        warnings.append(UNSIGNED_WARNING)
+        signature = _not_checked(False, "token is encrypted but not signed")
+    encryption = EncryptionInfo(
+        decrypted=True,
+        alg=_text(header.get("alg")),
+        enc=_text(header.get("enc")),
+        kid=_text(header.get("kid")),
+        detail=f"decrypted with {key_detail}",
+    )
+    return _assemble(
+        content,
+        cfg,
+        now,
+        tz,
+        header=header,
+        algorithm=algorithm,
+        signature=signature,
+        encryption=encryption,
+        inner=inner,
         warnings=warnings,
     )
 
@@ -229,5 +368,7 @@ def apply_verification(report: Report, result: VerifyResult) -> Report:
         verified=result["verified"],
         detail=result["detail"],
         checks=dict(result["checks"]),
+        alg=result["alg"],
+        kid=result["kid"],
     )
     return {**report, "signature": signature}

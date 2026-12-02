@@ -33,6 +33,12 @@ class VerificationError(JwtScopeError):
         self.check = check
 
 
+class DecryptionError(JwtScopeError):
+    """An encrypted token could not be decrypted with the supplied keys."""
+
+    exit_code = EXIT_VERIFY_FAILED
+
+
 class KeyMaterialError(JwtScopeError):
     """A key, secret or key set could not be loaded or used."""
 

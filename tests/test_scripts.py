@@ -25,7 +25,8 @@ def test_smoke_script_passes_against_the_development_install(
     assert smoke.jwtd_path().exists()
     assert smoke.main([]) == 0
     out = capsys.readouterr().out
-    assert "ok: version" in out and "ok: decode" in out and "ok: mcp" in out
+    for name in ("version", "decode", "mcp", "jwe"):
+        assert f"ok: {name}" in out
     assert out.strip().endswith("smoke: all checks passed")
 
 
@@ -45,6 +46,33 @@ def test_smoke_script_reports_a_failed_check(
     monkeypatch.setitem(smoke.CHECKS, "version", broken)
     assert smoke.main(["version"]) == 1
     assert "FAILED: version: broken on purpose" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("failing_call", "outputs", "message"),
+    [
+        (0, ["", ""], "encrypting a token failed"),
+        (1, ["token", ""], "decrypting the token failed"),
+        (None, ["token", '{"encryption": {"decrypted": true}, "claims": {"sub": "x"}}'], "claims"),
+    ],
+)
+def test_smoke_jwe_check_explains_each_failure(
+    monkeypatch: pytest.MonkeyPatch, failing_call: int | None, outputs: list[str], message: str
+) -> None:
+    import subprocess
+
+    smoke = load_script("smoke_wheel")
+    calls: list[tuple[str, ...]] = []
+
+    def fake(*args: str) -> subprocess.CompletedProcess[str]:
+        index = len(calls)
+        calls.append(args)
+        code = 1 if index == failing_call else 0
+        return subprocess.CompletedProcess(args, code, stdout=outputs[index], stderr="")
+
+    monkeypatch.setattr(smoke, "run_jwtd", fake)
+    with pytest.raises(smoke.SmokeError, match=message):
+        smoke.check_jwe()
 
 
 def test_branch_percent_and_check(capsys: pytest.CaptureFixture[str]) -> None:

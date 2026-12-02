@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
@@ -19,6 +20,7 @@ TIMEOUT_SECONDS = 60
 VERSION_PATTERN = re.compile(r"^jwtscope \d+\.\d+\.\d+")
 REQUIRED_TOOLS = frozenset({"decode_jwt", "verify_jwt"})
 CHILD_ENV = {"JWTSCOPE_CONFIG": "", "PYTHONIOENCODING": "utf-8"}
+SMOKE_SUBJECT = "smoke"
 
 
 class SmokeError(Exception):
@@ -75,7 +77,10 @@ async def _tool_names() -> list[str]:
     from mcp.client.stdio import stdio_client
 
     params = StdioServerParameters(command=str(jwtd_path()), args=["mcp"], env=dict(CHILD_ENV))
-    async with Client(stdio_client(params)) as client:
+    # The SDK binds sys.stderr as a default argument when it is first imported, which may be a
+    # stream without a file descriptor; the process's own stderr always has one.
+    errlog = sys.__stderr__ or sys.stderr
+    async with Client(stdio_client(params, errlog=errlog)) as client:
         return [tool.name for tool in (await client.list_tools()).tools]
 
 
@@ -86,10 +91,59 @@ def check_mcp() -> None:
         raise SmokeError(f"the MCP server lacks {', '.join(sorted(missing))}")
 
 
+def _write_ec_key(folder: Path, name: str) -> tuple[Path, Path]:
+    """Write a fresh P-256 key pair as PEM files and return (private, public) paths."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    private = folder / f"{name}.pem"
+    public = folder / f"{name}.pub.pem"
+    private.write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    public.write_bytes(
+        key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    return private, public
+
+
+def check_jwe() -> None:
+    """Sign and encrypt a token with the installed CLI, then decrypt it again."""
+    with tempfile.TemporaryDirectory() as name:
+        folder = Path(name)
+        signer, _ = _write_ec_key(folder, "signer")
+        recipient, recipient_public = _write_ec_key(folder, "recipient")
+        made = run_jwtd(
+            "encode",
+            "--key",
+            str(signer),
+            "--sub",
+            SMOKE_SUBJECT,
+            "--encrypt-to",
+            str(recipient_public),
+        )
+        if made.returncode != 0:
+            raise SmokeError(f"encrypting a token failed (exit {made.returncode})")
+        opened = run_jwtd("decrypt", made.stdout.strip(), "--key", str(recipient), "--json")
+        if opened.returncode != 0:
+            raise SmokeError(f"decrypting the token failed (exit {opened.returncode})")
+        report = json.loads(opened.stdout)
+        if not report["encryption"]["decrypted"] or report["claims"]["sub"] != SMOKE_SUBJECT:
+            raise SmokeError("the decrypted token does not hold the claims that were encrypted")
+
+
 CHECKS: dict[str, Callable[[], None]] = {
     "version": check_version,
     "decode": check_decode,
     "mcp": check_mcp,
+    "jwe": check_jwe,
 }
 
 

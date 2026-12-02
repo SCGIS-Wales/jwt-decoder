@@ -1,0 +1,15 @@
+{
+ "A.1": {
+  "kty": "OKP",
+  "crv": "Ed25519",
+  "d": "nWGxne_9WmC6hEr0kuwsxERJxWl7MmkZcDusAxyuf2A",
+  "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+ },
+ "A.4": {
+  "payload": "Example of Ed25519 signing",
+  "protected": {
+   "alg": "EdDSA"
+  },
+  "compact": "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc.hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+ }
+}

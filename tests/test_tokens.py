@@ -153,3 +153,13 @@ def test_parse_never_raises_anything_but_token_format_error(text: str) -> None:
 def test_parse_handles_arbitrary_segments(head: bytes, body: bytes, sig: bytes) -> None:
     with contextlib.suppress(TokenFormatError):
         parse_token(f"{b64(head)}.{b64(body)}.{b64(sig)}", 65536)
+
+
+def test_parse_plaintext_reads_claims_within_the_limit() -> None:
+    from jwtscope.tokens import parse_plaintext
+
+    parsed = parse_plaintext(b'{"sub": "a"}', 64)
+    assert (parsed["kind"], parsed["header"], parsed["payload"]) == ("jwe", {}, {"sub": "a"})
+    assert parsed["signature_present"] is False
+    with pytest.raises(TokenFormatError, match=r"decrypted content is 12 bytes, above .* of 8"):
+        parse_plaintext(b'{"sub": "a"}', 8)

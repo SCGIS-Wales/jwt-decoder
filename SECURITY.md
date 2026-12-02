@@ -20,17 +20,22 @@ You should receive an acknowledgement within five working days.
 | Threat | Control |
 |---|---|
 | Algorithm confusion and `alg: none` | Permitted algorithms are derived from the key type, intersected with the configured allow list. The token header only selects among them. `none` can never be enabled, for verification or for signing. |
-| Weak HMAC secrets | Secrets shorter than the hash output (RFC 7518 section 3.2) are refused when verifying and when signing. |
+| Weak keys | HMAC secrets shorter than the hash output (RFC 7518 section 3.2) and RSA keys under 2048 bits are refused when signing, verifying, encrypting and decrypting while `verify.enforce_minimum_key_length` is true. Key wrap and direct keys must be exactly the size their algorithm needs. |
+| Keys used for the wrong purpose | JWK `use`, `key_ops` and `alg` are honoured: a key marked for encryption never verifies a signature, and a key pinned to one algorithm is used with that algorithm only. |
+| Private keys handed out by mistake | Verifying and encrypting take public keys and certificates only. A file or JWKS that holds a private key is refused with the reason, and the MCP server never accepts a private or symmetric key. |
 | Expired tokens accepted | Leeway defaults to 0 seconds and is visible in configuration. `exp` is required for verification unless `--ignore-exp` is passed. |
 | Secrets in shell history and the process list | There is no `--secret` option. HMAC secrets and key passwords come from an environment variable or a file. Tokens can come from a hidden prompt, the clipboard or a pipe. |
 | Terminal escape injection | Claim values are attacker controlled. Text output escapes every control and format character. |
 | Prompt injection through claims (MCP) | Structured results, an explicit warning in every tool description, and the raw token is never echoed. |
 | Token leakage in logs | Every error message, usage message, traceback and log record passes through a redactor that replaces anything shaped like a token or a long base64 value with `<token redacted>`; tests cover each path. A mistyped command is refused, never decoded or echoed. |
+| Encrypted tokens mistaken for signed ones | Decrypting proves only that the token was meant for the key holder. Content that is not a signed token is reported as "encrypted but not signed" and is never verified, because anyone holding the recipient's public key could have made it. `jwtd verify --decrypt-key` checks the inner signature. |
+| RSA1_5 padding oracle | RSA1_5 is never used to encrypt. Decrypting it stays possible for older issuers, with a warning in every report, and `jwe.allow_rsa1_5_decrypt: false` refuses it. |
+| Decryption bombs | PBES2 iteration counts above 300,000 are refused, decompressed content is capped at 250 KB, and the protected header, encrypted key and ciphertext are bounded by `limits.max_token_bytes`. jwtscope never compresses what it encrypts. |
 | Resource exhaustion | One bounded reader serves every source (argument, pipe, clipboard, payload, key and secret files), so pipes and devices cannot bypass the configured limits; input above a limit is refused, never truncated. |
 | Malicious configuration | `yaml.safe_load` only, unknown keys rejected, values validated. |
 | Supply chain | Small base dependency set (click and PyYAML), `uv.lock` committed, exact uv and hatchling versions, actions pinned by commit SHA and audited with zizmor, least privilege workflow permissions, `pip-audit` and CodeQL in CI, Dependabot with a seven day cooldown, PyPI trusted publishing with attestations, and every release ships `SHA256SUMS`, a CycloneDX SBOM and build provenance. See [RELEASING.md](RELEASING.md). |
 | Open network listener and DNS rebinding | The MCP HTTP transport refuses any host that is not a loopback address, and always passes explicit DNS rebinding protection that accepts only its own address and `localhost` on its port as `Host` and `Origin`, whatever spelling of the address was given. |
-| AI clients minting tokens | Signing (`jwtd encode`) is available on the command line only and is never exposed as an MCP tool. |
+| AI clients minting tokens | Signing and encryption (`jwtd encode`) are available on the command line only and are never exposed as MCP tools. |
 
 An access token is a credential. Passing one to the `decode_jwt` or `verify_jwt` MCP tool
 shares it with the AI client and its provider. The command line and the opt-in

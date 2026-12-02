@@ -1,8 +1,10 @@
-"""Mint signed tokens. Needs the ``verify`` extra. Not exposed through MCP.
+"""Mint signed, and optionally encrypted, tokens. Needs the ``crypto`` extra. Not exposed
+through MCP.
 
-Supports every JWS algorithm PyJWT implements: HS256/384/512, RS256/384/512,
-PS256/384/512, ES256, ES256K, ES384, ES512 and EdDSA (Ed25519 and Ed448).
-Unsigned (``alg: none``) tokens can never be produced.
+Every signing algorithm of :data:`jwtscope.config.SIGNING_ALGORITHMS` is supported,
+ML-DSA included. Unsigned (``alg: none``) tokens can never be produced, and an
+encrypted token is always signed first (a nested JWT with ``cty: JWT``), because
+anyone holding the recipient's public key could produce an unsigned one.
 """
 
 import json
@@ -12,23 +14,20 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
+from jwtscope.config import SIGNING_ALGORITHMS, Config
 from jwtscope.errors import KeyMaterialError, TokenInputError
 from jwtscope.inputs import read_file_bounded
-from jwtscope.verify import (
+from jwtscope.keys import (
     KeyEntry,
-    algorithms_for_key,
-    check_hmac_length,
-    entry_for_key,
-    is_private_key,
-    load_key_bytes,
-    parse_jwks,
-    read_limited,
-    require_jwt,
+    key_management_algorithms,
+    load_key_file,
+    signing_algorithms,
 )
 
 _DURATION: Final = re.compile(r"^\s*(-?\d+)\s*(s|sec|m|min|h|d|w)?\s*$", re.IGNORECASE)
 _UNIT_SECONDS: Final = {"s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
 RESERVED_HEADER: Final = ("alg",)
+NESTED_CONTENT_TYPE: Final = "JWT"
 
 
 def parse_duration(text: str) -> int:
@@ -73,20 +72,45 @@ def load_payload(
     return value
 
 
+def _only_key(keys: Sequence[KeyEntry], path: Path, role: str) -> KeyEntry:
+    if len(keys) != 1:
+        raise KeyMaterialError(
+            f"{path.name} holds {len(keys)} keys that can serve as the {role}; "
+            "supply a file with exactly one"
+        )
+    return keys[0]
+
+
 def load_signing_key(path: Path, max_bytes: int, password: bytes | None = None) -> KeyEntry:
-    """Load a private key from PEM, DER or a private JWK."""
-    require_jwt()
-    data = read_limited(path, max_bytes, "key")
-    if data.lstrip().startswith(b"{"):
-        entries = parse_jwks(data.decode("utf-8", errors="replace"), allow_private=True)
-        if len(entries) != 1:
-            raise KeyMaterialError("a signing key file must hold exactly one JWK")
-        entry = entries[0]
-        if entry["kty"] != "oct" and not is_private_key(entry["key"]):
-            raise KeyMaterialError("signing needs a private key, but the JWK is public")
-        return entry
-    key = load_key_bytes(data, private=True, password=password)
-    return entry_for_key(key)
+    """Load the one private key (PEM, DER, private JWK or an ``oct`` JWK) to sign with."""
+    loaded = load_key_file(path, max_bytes, "sign", password=password)
+    return _only_key(loaded["keys"], path, "signing key")
+
+
+def load_recipient_key(path: Path, max_bytes: int) -> KeyEntry:
+    """Load the one key to encrypt to: a public key, certificate, public JWK or ``oct`` JWK."""
+    loaded = load_key_file(path, max_bytes, "encrypt")
+    return _only_key(loaded["keys"], path, "recipient key")
+
+
+def pick_algorithm(permitted: Sequence[str], preferred: str) -> str:
+    """Return ``preferred`` when the key permits it, else the first permitted algorithm."""
+    if preferred in permitted or not permitted:
+        return preferred
+    return permitted[0]
+
+
+def default_signing_algorithm(key: KeyEntry, cfg: Config) -> str:
+    """The configured default signing algorithm, or the first one the key supports."""
+    return pick_algorithm(
+        signing_algorithms(key, SIGNING_ALGORITHMS), cfg["encode"]["default_algorithm"]
+    )
+
+
+def default_key_algorithm(recipient: KeyEntry, cfg: Config) -> str:
+    """The configured default key management algorithm, or the first the key supports."""
+    permitted = key_management_algorithms(recipient, cfg["jwe"]["allowed_key_algorithms"])
+    return pick_algorithm(permitted, cfg["encode"]["default_key_algorithm"])
 
 
 def build_claims(
@@ -112,32 +136,54 @@ def build_claims(
     return claims
 
 
-def sign_token(
+def claims_bytes(claims: Mapping[str, Any]) -> bytes:
+    """Serialise claims as compact UTF-8 JSON. NaN and Infinity are refused."""
+    try:
+        text = json.dumps(dict(claims), separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    except ValueError:
+        raise TokenInputError("claims contain NaN or Infinity, which JSON does not allow") from None
+    return text.encode("utf-8")
+
+
+def produce_token(
     claims: Mapping[str, Any],
     key: KeyEntry,
     alg: str,
     *,
-    allowed_algorithms: Sequence[str],
     headers: Mapping[str, Any],
-    enforce_minimum_key_length: bool,
+    cfg: Config,
+    recipient: KeyEntry | None = None,
+    key_alg: str | None = None,
+    enc: str | None = None,
 ) -> str:
-    """Sign ``claims`` with ``key`` using ``alg``, after checking the pair is compatible."""
-    jwt = require_jwt()
-    if alg.lower() == "none":
-        raise KeyMaterialError("unsigned tokens (alg none) cannot be produced")
-    permitted = algorithms_for_key(key, allowed_algorithms)
-    if alg not in permitted:
-        raise KeyMaterialError(
-            f"algorithm {alg} is not compatible with this key "
-            f"(compatible and allowed: {', '.join(permitted) or 'none'})"
-        )
-    if enforce_minimum_key_length:
-        check_hmac_length(key, alg)
-    extra = {k: v for k, v in headers.items() if k not in RESERVED_HEADER}
-    if key["kid"] is not None and "kid" not in extra:
-        extra["kid"] = key["kid"]
-    try:
-        token: str = jwt.encode(dict(claims), key["key"], algorithm=alg, headers=extra or None)
-    except (jwt.exceptions.PyJWTError, TypeError, ValueError) as exc:
-        raise KeyMaterialError(f"signing failed: {type(exc).__name__}") from None
-    return token
+    """Sign ``claims`` with ``key``; when ``recipient`` is given, encrypt the signed token to it."""
+    from jwtscope import jws
+
+    header = {k: v for k, v in headers.items() if k not in RESERVED_HEADER}
+    header.setdefault("typ", "JWT")
+    if key["kid"] is not None:
+        header.setdefault("kid", key["kid"])
+    max_bytes = cfg["limits"]["max_token_bytes"]
+    signed = jws.sign(
+        claims_bytes(claims),
+        key,
+        alg,
+        header=header,
+        allowed=SIGNING_ALGORITHMS,
+        max_bytes=max_bytes,
+        enforce_minimum=cfg["verify"]["enforce_minimum_key_length"],
+    )
+    if recipient is None:
+        return signed
+    from jwtscope import jwe
+
+    return jwe.encrypt(
+        signed.encode("ascii"),
+        recipient,
+        alg=key_alg or default_key_algorithm(recipient, cfg),
+        enc=enc or cfg["encode"]["default_content_algorithm"],
+        header={"cty": NESTED_CONTENT_TYPE},
+        allowed_algs=cfg["jwe"]["allowed_key_algorithms"],
+        allowed_encs=cfg["jwe"]["allowed_content_algorithms"],
+        max_bytes=max_bytes,
+    )

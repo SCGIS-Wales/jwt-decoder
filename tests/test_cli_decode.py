@@ -48,7 +48,7 @@ def test_pasted_bearer_header_is_decoded(token: str, capsys: pytest.CaptureFixtu
 def test_json_flag_emits_the_report(token: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["--json", token]) == EXIT_OK
     report = json.loads(capsys.readouterr().out)
-    assert report["schema_version"] == 1
+    assert report["schema_version"] == 2
     assert report["claims"]["sub"] == "abc"
 
 
@@ -106,7 +106,7 @@ def test_interrupt_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     def interrupt(*args: object, **kwargs: object) -> str:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr("jwtscope.cli.read_token", interrupt)
+    monkeypatch.setattr("jwtscope.cli_common.read_token", interrupt)
     assert main(["decode"]) == EXIT_INTERRUPTED
 
 

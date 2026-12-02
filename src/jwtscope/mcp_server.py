@@ -18,6 +18,7 @@ from jwtscope.config import Config, load_algorithm_glossary
 from jwtscope.constants import APP_NAME
 from jwtscope.errors import JwtScopeError, KeyMaterialError, TokenFormatError
 from jwtscope.inputs import read_clipboard
+from jwtscope.keys import KeySet
 from jwtscope.redact import redact
 from jwtscope.report import Report, apply_verification, build_report, parse_timezone
 from jwtscope.tokens import extract_token, parse_token
@@ -71,6 +72,22 @@ def decode_report(token: str, timezone: str, cfg: Config) -> Report:
     )
 
 
+def inline_keys(cfg: Config, jwks_json: str | None, public_key_pem: str | None) -> KeySet:
+    """Load inline public key material: exactly one of a JWKS (or JWK) and a PEM text."""
+    from jwtscope import keys
+
+    if (jwks_json is None) == (public_key_pem is None):
+        raise KeyMaterialError("supply exactly one of jwks_json and public_key_pem")
+    keys.require_crypto()
+    text = jwks_json if jwks_json is not None else public_key_pem or ""
+    limit = cfg["limits"]["max_key_file_bytes"]
+    if len(text.encode("utf-8", errors="replace")) > limit:
+        raise KeyMaterialError(f"key material is above the configured limit of {limit} bytes")
+    if jwks_json is not None:
+        return keys.parse_key_text(jwks_json, "jwks_json", "verify", allow_oct=False)
+    return keys.keys_from_der_or_pem(text.encode("utf-8"), "public_key_pem", "verify")
+
+
 def verify_report(
     token: str,
     cfg: Config,
@@ -87,23 +104,24 @@ def verify_report(
     report = decode_report(token, cfg["output"]["timezone"], cfg)
     if report["kind"] == "jwe":
         raise KeyMaterialError("token is encrypted (JWE); it cannot be verified here")
-    keys = verifier.keys_from_text(public_key_pem, jwks_json)
-    key = verifier.select_key(keys, report["header"])
-    vcfg = cfg["verify"]
-    leeway = vcfg["leeway_seconds"] if leeway_seconds is None else leeway_seconds
-    if leeway < 0:
-        raise KeyMaterialError("leeway_seconds must be zero or more")
+    key_set = inline_keys(cfg, jwks_json, public_key_pem)
+    options = verifier.options_from_config(
+        cfg,
+        audiences=[audience] if audience else [],
+        issuers=[issuer] if issuer else [],
+        leeway_seconds=leeway_seconds,
+    )
     result = verifier.verify_token(
         extract_token(token),
-        key,
-        allowed_algorithms=vcfg["allowed_algorithms"],
-        audience=audience,
-        issuer=issuer,
-        leeway_seconds=leeway,
-        require_exp=vcfg["require_exp"],
-        enforce_minimum_key_length=vcfg["enforce_minimum_key_length"],
+        key_set["keys"],
+        options,
+        datetime.now(UTC),
+        header=report["header"],
+        max_bytes=cfg["limits"]["max_token_bytes"],
     )
-    return apply_verification(report, result)
+    verified = apply_verification(report, result)
+    warnings = list(dict.fromkeys([*verified["warnings"], *key_set["warnings"]]))
+    return {**verified, "warnings": warnings}
 
 
 def _tool_error(exc: JwtScopeError) -> Exception:
@@ -149,8 +167,9 @@ def build_server(cfg: Config) -> "MCPServer":
             "Verify a JWT signature with an inline public key (PEM public key or X.509 "
             "certificate) or a JWKS document, and validate exp, nbf and optionally aud and "
             "iss. Supply exactly one of jwks_json and public_key_pem. Symmetric keys are "
-            "refused. Supports RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512 "
-            "and EdDSA (Ed25519, Ed448). A failed check is not an error: the report comes "
+            "refused. Supports RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512, "
+            "EdDSA, Ed25519, Ed448 and the post quantum ML-DSA-44, ML-DSA-65 and ML-DSA-87 "
+            "(AKP keys). A failed check is not an error: the report comes "
             "back with signature.verified false and the reason in signature.detail. "
             + UNTRUSTED_NOTE
         ),

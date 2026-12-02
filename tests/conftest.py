@@ -201,6 +201,7 @@ def _write_keys(directory: Path, private: Any, kid: str, alg: str | None = None)
     certificate_pem.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
     algo = jwt.algorithms.get_default_algorithms()
     family = {"k1": "RS256", "k2": "ES256", "k3": "EdDSA"}.get(kid, alg or "RS256")
+    family = "EdDSA" if family in ("Ed25519", "Ed448") else family
     jwk = json.loads(algo[family].to_jwk(public))
     jwk.update({"kid": kid, "use": "sig"})
     jwks = directory / "jwks.json"
@@ -258,3 +259,165 @@ def hmac_forge(payload: dict[str, Any], secret: bytes, alg: str = "HS256") -> st
     body = b64(json.dumps(payload).encode())
     signature = hmac_module.new(secret, f"{head}.{body}".encode(), digest).digest()
     return f"{head}.{body}.{b64(signature)}"
+
+
+# ---- helpers for the JOSE layer: keys of every family, signing and encrypting ----
+
+SIGNING_CASES = [
+    ("rsa", "RS256"),
+    ("rsa", "RS384"),
+    ("rsa", "RS512"),
+    ("rsa", "PS256"),
+    ("rsa", "PS384"),
+    ("rsa", "PS512"),
+    ("p256", "ES256"),
+    ("p384", "ES384"),
+    ("p521", "ES512"),
+    ("k256", "ES256K"),
+    ("ed25519", "EdDSA"),
+    ("ed448", "EdDSA"),
+]
+NAMED_EDDSA_CASES = [("ed25519", "Ed25519"), ("ed448", "Ed448")]
+MLDSA_CASES = [("mldsa44", "ML-DSA-44"), ("mldsa65", "ML-DSA-65"), ("mldsa87", "ML-DSA-87")]
+HMAC_CASES = [("HS256", 32), ("HS384", 48), ("HS512", 64)]
+MAX = 65536
+
+
+def private_key(family: str) -> Any:
+    """Generate a private key of ``family`` with cryptography."""
+    from cryptography.hazmat.primitives.asymmetric import (
+        ec,
+        ed448,
+        ed25519,
+        mldsa,
+        rsa,
+        x448,
+        x25519,
+    )
+
+    makers: dict[str, Any] = {
+        "rsa": lambda: rsa.generate_private_key(public_exponent=65537, key_size=2048),
+        "rsa1024": lambda: rsa.generate_private_key(public_exponent=65537, key_size=1024),  # noqa: S505 (weak key tests)
+        "p256": lambda: ec.generate_private_key(ec.SECP256R1()),
+        "p384": lambda: ec.generate_private_key(ec.SECP384R1()),
+        "p521": lambda: ec.generate_private_key(ec.SECP521R1()),
+        "k256": lambda: ec.generate_private_key(ec.SECP256K1()),
+        "ed25519": ed25519.Ed25519PrivateKey.generate,
+        "ed448": ed448.Ed448PrivateKey.generate,
+        "x25519": x25519.X25519PrivateKey.generate,
+        "x448": x448.X448PrivateKey.generate,
+        "mldsa44": mldsa.MLDSA44PrivateKey.generate,
+        "mldsa65": mldsa.MLDSA65PrivateKey.generate,
+        "mldsa87": mldsa.MLDSA87PrivateKey.generate,
+    }
+    return makers[family]()
+
+
+def write_private(
+    path: Path, key: Any, password: bytes | None = None, *, der: bool = False
+) -> Path:
+    from cryptography.hazmat.primitives import serialization
+
+    protection: Any = (
+        serialization.BestAvailableEncryption(password)
+        if password
+        else serialization.NoEncryption()
+    )
+    encoding = serialization.Encoding.DER if der else serialization.Encoding.PEM
+    path.write_bytes(key.private_bytes(encoding, serialization.PrivateFormat.PKCS8, protection))
+    return path
+
+
+def write_public(path: Path, key: Any, *, der: bool = False) -> Path:
+    from cryptography.hazmat.primitives import serialization
+
+    encoding = serialization.Encoding.DER if der else serialization.Encoding.PEM
+    public = key.public_key() if hasattr(key, "public_key") else key
+    path.write_bytes(public.public_bytes(encoding, serialization.PublicFormat.SubjectPublicKeyInfo))
+    return path
+
+
+def write_json(path: Path, document: Any) -> Path:
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def key_entry(native: Any, kid: str | None = None, source: str = "test") -> Any:
+    """A jwtscope key entry for a cryptography key object."""
+    from jwtscope.keys import entry_from_native
+
+    return entry_from_native(native, source, kid=kid)
+
+
+def secret_entry(secret: bytes, *, password: bool = False, kid: str | None = None) -> Any:
+    from jwtscope.keys import symmetric_key
+
+    return symmetric_key(secret, "test secret", password=password, kid=kid)
+
+
+def jose_sign(
+    claims: dict[str, Any], entry: Any, alg: str, header: dict[str, Any] | None = None
+) -> str:
+    """Sign with jwtscope itself (PyJWT lacks Ed25519, Ed448 and ML-DSA)."""
+    from jwtscope.jws import sign as jws_sign
+    from jwtscope.keys import ALL_SIGNING
+
+    body = json.dumps(claims).encode()
+    return jws_sign(body, entry, alg, header=header or {}, allowed=ALL_SIGNING, max_bytes=MAX)
+
+
+def jose_encrypt(
+    plaintext: bytes,
+    entry: Any,
+    alg: str,
+    enc: str = "A256GCM",
+    header: dict[str, Any] | None = None,
+) -> str:
+    from jwtscope.jwe import encrypt
+    from jwtscope.keys import ALL_KEY_MANAGEMENT, CONTENT_KEY_BYTES
+
+    return encrypt(
+        plaintext,
+        entry,
+        alg=alg,
+        enc=enc,
+        header=header or {},
+        allowed_algs=ALL_KEY_MANAGEMENT,
+        allowed_encs=list(CONTENT_KEY_BYTES),
+        max_bytes=MAX,
+        pbes2_count=1000,
+    )
+
+
+def header_of(token: str) -> dict[str, Any]:
+    segment = token.split(".")[0]
+    value: dict[str, Any] = json.loads(
+        base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+    )
+    return value
+
+
+def self_signed_certificate(private: Any, name: str = "jwtscope test") -> Any:
+    import datetime as dt
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.x509.oid import NameOID
+
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    now = dt.datetime.now(dt.UTC)
+    return (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(subject)
+        .public_key(private.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .sign(private, hashes.SHA256())
+    )
+
+
+@pytest.fixture(scope="session")
+def rsa_private() -> Any:
+    return private_key("rsa")

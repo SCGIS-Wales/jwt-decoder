@@ -25,6 +25,8 @@ def test_json_key_order_is_stable(report: Report) -> None:
         "times",
         "status",
         "signature",
+        "encryption",
+        "inner",
         "warnings",
     ]
 

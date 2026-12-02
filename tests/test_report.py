@@ -37,6 +37,8 @@ def test_active_token(cfg: Config) -> None:
         "verified": False,
         "detail": "not checked",
         "checks": {},
+        "alg": None,
+        "kid": None,
     }
 
 
