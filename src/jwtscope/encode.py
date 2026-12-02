@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Final
 
+from jwtscope.claimspec import split_assignment
 from jwtscope.config import SIGNING_ALGORITHMS, Config
 from jwtscope.errors import KeyMaterialError, TokenInputError
 from jwtscope.inputs import read_file_bounded
@@ -23,6 +24,7 @@ from jwtscope.keys import (
     load_key_file,
     signing_algorithms,
 )
+from jwtscope.tokens import loads_json
 
 _DURATION: Final = re.compile(r"^\s*(-?\d+)\s*(s|sec|m|min|h|d|w)?\s*$", re.IGNORECASE)
 _UNIT_SECONDS: Final = {"s": 1, "sec": 1, "m": 60, "min": 60, "h": 3600, "d": 86400, "w": 604800}
@@ -40,14 +42,21 @@ def parse_duration(text: str) -> int:
 
 
 def parse_assignment(text: str) -> tuple[str, Any]:
-    """Split ``name=value``. The value is read as JSON when it parses, otherwise as text."""
-    name, sep, value = text.partition("=")
-    if not sep or not name:
-        raise TokenInputError(f"expected NAME=VALUE, got {text!r}")
-    try:
-        return name, json.loads(value)
-    except ValueError:
+    """Split ``NAME=TEXT`` (always text) or ``NAME:=JSON`` (a number, boolean, list, object
+    or null). Names are never split on dots, so ``extn.dept`` stays one claim."""
+    parts = split_assignment(text)
+    if parts is None or not parts[0]:
+        raise TokenInputError(f"expected NAME=TEXT or NAME:=JSON, got {text!r}")
+    name, value, is_json = parts
+    if not is_json:
         return name, value
+    try:
+        return name, loads_json(value)
+    except ValueError:
+        raise TokenInputError(
+            f"{name}:= needs a JSON value, for example {name}:=1, {name}:=true or "
+            f'{name}:=\'["a", "b"]\'; use {name}=TEXT for text'
+        ) from None
 
 
 def load_payload(
@@ -64,7 +73,7 @@ def load_payload(
     else:
         text = source
     try:
-        value = json.loads(text)
+        value = loads_json(text)
     except ValueError:
         raise TokenInputError("payload is not valid JSON") from None
     if not isinstance(value, dict):

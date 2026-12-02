@@ -10,27 +10,23 @@ import json
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
-from typing import Any, Final, Literal, TypedDict
+from typing import Any, Final, TypedDict
 
+from jwtscope.claimspec import ClaimRequirement, parse_requirement
 from jwtscope.config import Config
 from jwtscope.errors import KeyMaterialError, VerificationError
 from jwtscope.jws import SignatureMatch, verify_signature
 from jwtscope.keys import KeyEntry, select_keys
-from jwtscope.report import VerifyResult
+from jwtscope.profiles import Profile, issuers_for_tenant, tenant_id
+from jwtscope.report import NOT_CHECKED, OK, VerifyResult
+from jwtscope.tokens import loads_json
+
+__all__ = ["NOT_CHECKED", "OK", "ClaimRequirement", "parse_requirement"]
 
 CHECK_NAMES: Final = ("signature", "exp", "nbf", "iat", "aud", "iss")
-NOT_CHECKED: Final = "not checked"
-OK: Final = "ok"
 FAILED: Final = "failed: "
 MILLISECONDS_FROM: Final = 100_000_000_000
-
-
-class ClaimRequirement(TypedDict):
-    """A claim the token must carry: present, equal to (or containing) text, or equal JSON."""
-
-    name: str
-    mode: Literal["present", "equals", "json"]
-    value: Any
+OUT_OF_RANGE_FROM: Final = MILLISECONDS_FROM * 1000
 
 
 class VerifyOptions(TypedDict):
@@ -75,12 +71,31 @@ def options_from_config(
     )
 
 
-def _is_number(value: object) -> bool:
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and math.isfinite(float(value))
+def tenant_issuers(tenants: Iterable[str], profiles: Sequence[Profile]) -> list[str]:
+    """Every issuer the profiles name for each tenant ID (``--tenant``): v1.0, v2.0 and
+    the national clouds. Raises ValueError for anything that is not a tenant ID."""
+    found = [issuer for t in tenants for issuer in issuers_for_tenant(profiles, tenant_id(t))]
+    return list(dict.fromkeys(found))
+
+
+def claim_requirements(
+    cfg: Config, specs: Iterable[str] = (), expected: Mapping[str, Any] | None = None
+) -> list[ClaimRequirement]:
+    """The configured requirements (``verify.required_claims``), then ``specs`` in the
+    ``NAME``, ``NAME=TEXT`` or ``NAME:=JSON`` form, then ``expected`` values compared as JSON.
+    Raises :class:`jwtscope.errors.ConfigError` for a requirement that does not parse."""
+    found = [parse_requirement(spec) for spec in (*cfg["verify"]["required_claims"], *specs)]
+    found.extend(
+        ClaimRequirement(name=name, mode="json", value=value)
+        for name, value in (expected or {}).items()
     )
+    return found
+
+
+def _is_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    return isinstance(value, int) or math.isfinite(value)
 
 
 def _iso(seconds: float) -> str:
@@ -92,6 +107,8 @@ def _time(claims: Mapping[str, Any], name: str) -> tuple[float | None, str | Non
     value = claims[name]
     if not _is_number(value):
         return None, f"{name} is not a number"
+    if abs(value) >= OUT_OF_RANGE_FROM:
+        return None, f"{name} is out of range for a date"
     if abs(value) >= MILLISECONDS_FROM:
         return None, f"{name} is {value}, which looks like milliseconds; JWT times are seconds"
     return float(value), None
@@ -180,6 +197,20 @@ def _contains(value: Any, text: str) -> bool:
     return False
 
 
+def same_json(left: Any, right: Any) -> bool:
+    """Equal as JSON values, at every depth: ``true`` is not ``1``, but ``1`` and ``1.0`` are
+    the same number."""
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) and left == right
+    if isinstance(left, int | float) and isinstance(right, int | float):
+        return left == right
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(map(same_json, left, right))
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(same_json(left[k], right[k]) for k in left)
+    return type(left) is type(right) and bool(left == right)
+
+
 def _check_requirement(claims: Mapping[str, Any], requirement: ClaimRequirement) -> str:
     name = requirement["name"]
     if name not in claims:
@@ -192,7 +223,7 @@ def _check_requirement(claims: Mapping[str, Any], requirement: ClaimRequirement)
         text = str(requirement["value"])
         return OK if _contains(value, text) else FAILED + f"claim {name} does not contain {text!r}"
     expected = requirement["value"]
-    if value == expected and type(value) is type(expected):
+    if same_json(value, expected):
         return OK
     shown = json.dumps(expected, ensure_ascii=False)
     return FAILED + f"claim {name} is not {shown}"
@@ -212,14 +243,16 @@ def validate_claims(
         "iss": _check_iss(body, options),
     }
     for requirement in options["required_claims"]:
-        checks[f"claim {requirement['name']}"] = _check_requirement(body, requirement)
+        key = f"claim {requirement['name']}"
+        if checks.get(key, OK) == OK:  # a claim with several requirements keeps its first failure
+            checks[key] = _check_requirement(body, requirement)
     return checks
 
 
 def _claims_of(payload: bytes) -> dict[str, Any] | None:
     try:
-        value = json.loads(payload)
-    except (ValueError, UnicodeDecodeError):
+        value = loads_json(payload)
+    except (ValueError, UnicodeDecodeError, RecursionError):
         return None
     return value if isinstance(value, dict) else None
 

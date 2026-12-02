@@ -2,11 +2,12 @@
 output:
   format: text            # text | json
   colour: auto            # auto | always | never
-  timezone: utc           # utc | local | +HH:MM | -HH:MM
+  timezone: utc           # utc | local | +HH:MM | an IANA name such as Europe/London
+  summary: true           # show the Summary section in text output
 limits:
   max_token_bytes: 65536
   max_key_file_bytes: 1048576
-time_claims: [exp, nbf, iat, auth_time, updated_at]
+time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
   leeway_seconds: 0
   require_exp: true
@@ -14,6 +15,7 @@ verify:
   allowed_algorithms:
     [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, Ed25519, Ed448,
      ML-DSA-44, ML-DSA-65, ML-DSA-87, HS256, HS384, HS512]
+  required_claims: []     # NAME, NAME=TEXT or NAME:=JSON, as --require-claim
 jwe:
   allowed_key_algorithms:
     [RSA-OAEP, RSA-OAEP-256, RSA-OAEP-384, RSA-OAEP-512, ECDH-ES, ECDH-ES+A128KW, ECDH-ES+A192KW,
@@ -34,3 +36,5 @@ mcp:
 logging:
   level: WARNING
 claims: {}                # extra claim labels, for example dept: Department
+claim_values: {}          # value descriptions, for example dept: {"4711": Finance}
+profiles: []              # extra issuer profiles, tried before the packaged ones

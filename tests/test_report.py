@@ -3,7 +3,7 @@ from typing import Any
 
 import pytest
 
-from jwtscope.config import Config, load_algorithm_glossary
+from jwtscope.config import Config
 from jwtscope.errors import ConfigError
 from jwtscope.report import build_report, humanize_delta, parse_timezone
 from jwtscope.tokens import parse_token
@@ -130,13 +130,13 @@ def test_payload_text_gives_unknown_state(cfg: Config) -> None:
 )
 def test_algorithm_is_described(cfg: Config, alg: str, fragment: str) -> None:
     parsed = parse_token(make_token({"alg": alg}, {}), 65536)
-    report = build_report(parsed, cfg, NOW, UTC, load_algorithm_glossary())
+    report = build_report(parsed, cfg, NOW, UTC)
     assert fragment in (report["algorithm"]["description"] or "")
 
 
 def test_unregistered_algorithm_is_flagged(cfg: Config) -> None:
     parsed = parse_token(make_token({"alg": "XS999"}, {}), 65536)
-    report = build_report(parsed, cfg, NOW, UTC, load_algorithm_glossary())
+    report = build_report(parsed, cfg, NOW, UTC)
     assert any("not a registered JWS" in w for w in report["warnings"])
 
 
@@ -151,7 +151,7 @@ def test_unregistered_algorithm_is_flagged(cfg: Config) -> None:
 def test_jwe_algorithms_are_described(cfg: Config, header: dict[str, Any], fragment: str) -> None:
     head = make_token(header, {}).split(".")[0]
     parsed = parse_token(f"{head}.a.b.c.d", 65536)
-    report = build_report(parsed, cfg, NOW, UTC, load_algorithm_glossary())
+    report = build_report(parsed, cfg, NOW, UTC)
     assert report["kind"] == "jwe"
     assert report["status"]["state"] == "unknown"
     assert fragment in (report["algorithm"]["description"] or "")
@@ -160,6 +160,6 @@ def test_jwe_algorithms_are_described(cfg: Config, header: dict[str, Any], fragm
 def test_unregistered_jwe_algorithms_are_flagged(cfg: Config) -> None:
     head = make_token({"alg": "X", "enc": "Y"}, {}).split(".")[0]
     parsed = parse_token(f"{head}.a.b.c.d", 65536)
-    report = build_report(parsed, cfg, NOW, UTC, load_algorithm_glossary())
+    report = build_report(parsed, cfg, NOW, UTC)
     assert any("JWE alg" in w for w in report["warnings"])
     assert any("JWE enc" in w for w in report["warnings"])

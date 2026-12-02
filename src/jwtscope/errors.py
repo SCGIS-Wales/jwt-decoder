@@ -4,6 +4,7 @@ from jwtscope.constants import (
     EXIT_BAD_TOKEN,
     EXIT_BROKEN_PIPE,
     EXIT_INPUT_ERROR,
+    EXIT_NOT_ACTIVE,
     EXIT_VERIFY_FAILED,
 )
 
@@ -49,6 +50,12 @@ class ConfigError(JwtScopeError):
 
 class TokenInputError(JwtScopeError):
     """No token could be read from the selected source."""
+
+
+class NotActiveError(JwtScopeError):
+    """The token is expired or not yet valid and ``--require-active`` was given."""
+
+    exit_code = EXIT_NOT_ACTIVE
 
 
 class OutputClosedError(JwtScopeError):

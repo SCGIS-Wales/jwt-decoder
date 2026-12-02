@@ -3,6 +3,7 @@
 import base64
 import binascii
 import json
+import math
 import re
 from typing import Any, Final, Literal, TypedDict
 
@@ -11,11 +12,33 @@ from jwtscope.errors import TokenFormatError
 TOKEN_RESPONSE_KEYS: Final = ("access_token", "id_token", "token")
 
 _BOM: Final = "﻿"
+INVISIBLE: Final = frozenset("\u00ad\u180e\u200b\u200c\u200d\u2060\ufeff")
 _AUTH_PREFIX: Final = re.compile(r"^authorization\s*:\s*", re.IGNORECASE)
 _BEARER_PREFIX: Final = re.compile(r"^(bearer|dpop|jwt)\s+", re.IGNORECASE)
 _QUOTES: Final = (('"', '"'), ("'", "'"), ("`", "`"))
 _WHITESPACE: Final = re.compile(r"\s+")
 _B64URL: Final = re.compile(r"^[A-Za-z0-9_\-+/]*={0,2}$")
+
+
+class NumberRangeError(ValueError):
+    """A JSON number that RFC 8259 does not allow or that no double can hold."""
+
+
+def _no_constant(name: str) -> Any:
+    raise NumberRangeError(f"{name} is not a JSON number")
+
+
+def _finite_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise NumberRangeError(f"the number {text[:24]} is out of range")
+    return value
+
+
+def loads_json(text: str | bytes, **options: Any) -> Any:
+    """Parse JSON as RFC 8259 defines it: ``NaN``, ``Infinity`` and numbers beyond the range
+    of a double are refused, because they cannot be written back as JSON."""
+    return json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
 
 
 class ParsedToken(TypedDict):
@@ -48,6 +71,27 @@ def _strip_quotes(text: str) -> str:
         if len(text) >= 2 and text.startswith(opening) and text.endswith(closing):
             return text[1:-1]
     return text
+
+
+def strip_invisible(text: str) -> tuple[str, int]:
+    """Remove the invisible characters that chat and mail clients put into long words (zero
+    width spaces and joiners, soft hyphens, byte order marks); also return how many."""
+    kept = "".join(ch for ch in text if ch not in INVISIBLE)
+    return kept, len(text) - len(kept)
+
+
+def prepare_token(raw: str) -> tuple[str, list[str]]:
+    """The bare token from pasted text, with a warning when invisible characters were
+    removed: copying added them, and no token contains them."""
+    text, removed = strip_invisible(raw)
+    warnings: list[str] = []
+    if removed:
+        noun = "character" if removed == 1 else "characters"
+        warnings.append(
+            f"removed {removed} invisible {noun} (zero width spaces, soft hyphens or byte "
+            "order marks) that copying added to the token"
+        )
+    return extract_token(text), warnings
 
 
 def extract_token(raw: str) -> str:
@@ -96,7 +140,9 @@ def _decode_json(raw: bytes, part: str, warnings: list[str]) -> Any:
     except UnicodeDecodeError:
         raise TokenFormatError(f"{part} is not UTF-8 text") from None
     try:
-        value = json.loads(text, object_pairs_hook=_duplicate_detector(duplicates))
+        value = loads_json(text, object_pairs_hook=_duplicate_detector(duplicates))
+    except NumberRangeError as exc:
+        raise TokenFormatError(f"{part} is not valid JSON: {exc}") from None
     except (ValueError, RecursionError):
         raise TokenFormatError(f"{part} is not valid JSON") from None
     if duplicates:

@@ -20,9 +20,10 @@ import yaml
 
 from jwtscope import cli_common
 from jwtscope.cli_common import (
+    OutputChoices,
     config_option,
-    emit_report,
     load_cfg,
+    present,
     token_options,
     write_out,
 )
@@ -154,20 +155,20 @@ def cli(ctx: click.Context) -> None:
 def decode(
     token: str | None,
     clipboard: bool,
-    as_json: bool,
     tz_name: str | None,
-    no_colour: bool,
     config_path: Path | None,
+    choices: OutputChoices,
 ) -> None:
     """Decode a token without verifying it.
 
     TOKEN may be omitted: the token is then read from a pipe, or from a hidden
-    prompt on a terminal. Use - to read standard input explicitly.
+    prompt on a terminal. Use - to read standard input explicitly, and @FILE to
+    read a file.
     """
     cfg = load_cfg(config_path)
     now = datetime.now(UTC)
     decoded = cli_common.decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
-    emit_report(decoded["report"], cfg, as_json=as_json, no_colour=no_colour)
+    present(decoded["report"], cfg, choices)
 
 
 cli.add_command(verify)

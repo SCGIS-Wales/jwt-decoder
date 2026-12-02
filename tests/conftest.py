@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from jwtscope.config import Config, load_algorithm_glossary, load_claim_glossary, load_config
+from jwtscope.config import Config, load_config
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
 
@@ -30,7 +30,7 @@ def make_token(
 
 def build(cfg: Config, payload: dict[str, Any], tz: tzinfo = UTC) -> Report:
     parsed = parse_token(make_token({"alg": "RS256"}, payload), 65536)
-    return build_report(parsed, cfg, NOW, tz, load_algorithm_glossary())
+    return build_report(parsed, cfg, NOW, tz)
 
 
 @pytest.fixture(autouse=True)
@@ -51,11 +51,6 @@ def token() -> str:
     return make_token(
         {"alg": "RS256", "typ": "JWT", "kid": "a1"}, {"iss": "https://issuer.example", "sub": "abc"}
     )
-
-
-@pytest.fixture
-def glossary(cfg: Config) -> dict[str, str]:
-    return load_claim_glossary(cfg)
 
 
 @pytest.fixture
