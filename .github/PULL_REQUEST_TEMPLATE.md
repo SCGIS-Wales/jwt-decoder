@@ -1,14 +1,9 @@
-<!--
-Hey, thanks for submitting a pull request! I really appreciate it.
-
-Here's a list of things to check before getting a review. I look forward to reviewing it!
--->
-
 ### Summary
 
 
 ### Preflight checklist
-- [ ] Code formatted rustfmt (`$ cargo fmt`)
-- [ ] Code linter check with clippy (`$ cargo clippy`)
+- [ ] `uv run ruff check . && uv run ruff format --check .`
+- [ ] `uv run mypy --strict src`
+- [ ] `uv run pytest --cov=jwtscope --cov-fail-under=95`
 - [ ] Relevant tests added
-- [ ] Any new documentation added
+- [ ] README updated for any new command or option

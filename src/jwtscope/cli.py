@@ -207,7 +207,8 @@ def _canonical_alg(name: str) -> str:
     "algs",
     multiple=True,
     type=SIGNING_ALGORITHM_CHOICE,
-    help="Permit only this algorithm (repeatable).",
+    metavar="ALG",
+    help="Permit only this algorithm (repeatable): " + ", ".join(SIGNING_ALGORITHMS) + ".",
 )
 @click.option("--aud", "audience", help="Require this audience.")
 @click.option("--iss", "issuer", help="Require this issuer.")
@@ -294,7 +295,10 @@ def verify(
 @click.option(
     "--alg",
     type=SIGNING_ALGORITHM_CHOICE,
-    help="Signing algorithm (default from configuration).",
+    metavar="ALG",
+    help="Signing algorithm: "
+    + ", ".join(SIGNING_ALGORITHMS)
+    + ". Default: from the key and configuration.",
 )
 @click.option(
     "--key",

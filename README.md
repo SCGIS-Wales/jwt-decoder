@@ -1,185 +1,215 @@
-# jwt-cli
+# jwtscope
 
-[![Dependabot Status](https://api.dependabot.com/badges/status?host=github&repo=mike-engel/jwt-cli)](https://dependabot.com)
+Decode, inspect, verify and sign JSON Web Tokens from the command line, or let an AI agent inspect them through MCP.
 
-A super fast CLI tool to decode and encode JWTs built in [Rust](https://rust-lang.org).
+```text
+$ jwtd
+Paste token, then press Enter (input hidden):
+Read 412 characters.
+JWT  RS256  signature NOT verified (decode only)
 
-![Continuous Integration](https://github.com/mike-engel/jwt-cli/workflows/Continuous%20Integration/badge.svg)
-[![GitHub release](https://img.shields.io/github/tag/mike-engel/jwt-cli.svg)]()
+Header
+  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
+  typ  JWT
+  kid  a1b2c3
 
-`jwt-cli` is a command line tool to help you work with JSON Web Tokens (JWTs). Like most JWT command line tools out there, you can decode almost any JWT header and claims body. Unlike any that I've found, however, `jwt-cli` allows you to encode a new JWT with nearly any piece of data you can think of. Custom header values (some), custom claim bodies (as long as it's JSON, it's game), and using any secret you need.
+Claims
+  iss  https://login.example.com/tenant/v2.0  Issuer
+  aud  api://orders                           Audience
+  sub  9f8e7d                                 Subject
+  scp  orders.read orders.write               Scopes
+  iat  1796212800                             2026-12-02T12:00:00+00:00  Issued at, 1 h ago
+  exp  1796219880                             2026-12-02T13:58:00+00:00  Expires in 58 min
 
-On top of all that, it's written in Rust so it's fast and portable (windows, macOS, and linux supported right now).
-
-# Installation
-
-Install `jwt-cli` via [Homebrew](https://brew.sh) or [MacPorts](https://www.macports.org) (macOS), [Cargo](https://www.rust-lang.org/tools/install) (cross-platform), and [FreshPorts](https://www.freshports.org/www/jwt-cli) (FreeBSD). If you intend to use one of these methods, [skip ahead](#homebrew).
-
-You may also install the binary from the [release](https://github.com/mike-engel/jwt-cli/releases) page, if you're unable to use Homebrew or Cargo install methods below.
-
-Only 64bit linux, macOS, and Windows targets are pre-built. Sorry if you're not on one of those! You'll need to build it from the source. See the [contributing](#contributing) section on how to install and build the project.
-
-You should install it somewhere in your `$PATH`. For Linux and macOS, a good place is generally `/usr/local/bin`. For Windows, there isn't a good place by default :(.
-
-## Homebrew
-
-```sh
-# Install jwt-cli
-brew install mike-engel/jwt-cli/jwt-cli
-
-# Ensure it worked ok by running the help command
-jwt help
+Status
+  ACTIVE, expires in 58 min
 ```
 
-## MacPorts
+## Install
 
-```sh
-sudo port install jwt-cli
+```bash
+# Install the command as an isolated tool; provides jwtd and jwtscope (decode only)
+uv tool install jwtscope
+# Or install with pip into the current environment
+pip install jwtscope
+# Add signature verification and signing (PyJWT and cryptography)
+pip install "jwtscope[verify]"
+# Add the MCP server as well (includes verify)
+pip install "jwtscope[mcp]"
 ```
 
-More info [here](https://ports.macports.org/port/jwt-cli/).
+The base install depends only on click and PyYAML. Python 3.13 or later is required.
 
-## Cargo
+## Supported algorithms
 
-If your system [supports](https://forge.rust-lang.org/platform-support.html) it, you can install via Cargo. Make sure you have Rust and Cargo installed, following [these instructions](https://www.rust-lang.org/tools/install) before proceeding.
+| Purpose | Algorithms |
+|---|---|
+| Decode and describe (JWS) | Every registered JWS algorithm: HS256/384/512, RS256/384/512, PS256/384/512, ES256, ES256K, ES384, ES512, EdDSA, Ed25519, Ed448, ML-DSA-44/65/87; unregistered values are flagged |
+| Decode and describe (JWE) | RSA1_5, RSA-OAEP, RSA-OAEP-256/384/512, A128KW/A192KW/A256KW, dir, ECDH-ES (+A128KW/A192KW/A256KW), A128GCMKW/A192GCMKW/A256GCMKW, PBES2-HS256+A128KW/HS384+A192KW/HS512+A256KW; enc A128CBC-HS256, A192CBC-HS384, A256CBC-HS512, A128GCM, A192GCM, A256GCM |
+| Verify and sign | HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512, ES256 (P-256), ES256K (secp256k1), ES384 (P-384), ES512 (P-521), EdDSA (Ed25519 and Ed448) |
 
-```sh
-cargo install jwt-cli
+`none` can never be verified or signed. JWE payloads are recognized but not decrypted.
+
+## Decode a token
+
+```bash
+# Paste at a hidden prompt (works for tokens longer than the terminal line limit)
+jwtd
+# Decode a token given as an argument; a Bearer prefix or Authorization header is fine
+jwtd "Authorization: Bearer eyJhbGciOi..."
+# Decode the token on the clipboard (pbpaste, PowerShell Get-Clipboard, wl-paste or xclip)
+jwtd -c
+# Decode from a pipe, or a JSON token response containing access_token or id_token
+curl -s https://idp.example/token -d ... | jwtd
+# Print the report as JSON, with times in a fixed offset
+jwtd --json --tz +02:00 "$TOKEN"
 ```
 
-The binary installs to your Cargo bin path (`~/.cargo/bin`). Make sure your `$PATH` environment variable includes this path.
+`jwtd decode [TOKEN]` is the explicit form. Options: `-c/--clipboard`, `--json`, `--tz ZONE`
+(`utc`, `local` or `+HH:MM`), `--no-colour` (alias `--no-color`), `--config FILE`.
+Colour is used only on a terminal and never when `NO_COLOR` is set. Claim values are
+escaped so a token cannot inject terminal control sequences.
 
-## FreshPorts
+## Verify a token
 
-If you're on FreeBSD, you can use the `pkg` tool to install `jwt-cli` on your system.
-
-```sh
-pkg install jwt-cli
+```bash
+# Verify with a PEM or DER public key, or an X.509 certificate
+jwtd verify "$TOKEN" --key public.pem
+# Verify with a JWKS file; the key is chosen by the token's kid
+jwtd verify "$TOKEN" --jwks jwks.json --aud api://orders --iss https://login.example.com/tenant/v2.0
+# Verify an HMAC token with a secret held in an environment variable or file
+JWT_SECRET=... jwtd verify "$TOKEN" --secret-env JWT_SECRET
+jwtd verify "$TOKEN" --secret-file secret.b64 --secret-encoding base64
 ```
 
-Big thanks to Sergey Osokin, the FreeBSD contributor who added `jwt-cli` to the FreeBSD ports tree!
+Supply exactly one of `--key`, `--jwks`, `--secret-env` or `--secret-file`. Other options:
+`--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG` (repeatable; narrows the allow
+list), `--aud`, `--iss`, `--leeway SECONDS` (default 0), `--ignore-exp`, plus every `decode`
+option. The algorithm is derived from the key type, so a token cannot choose HS256 against
+an RSA key. On failure the decoded report is still printed and the reason goes to standard
+error with exit code 3.
 
-## Scoop
+## Sign a token
 
-`jwt-cli` is available on the Scoop main [repository](https://github.com/ScoopInstaller/Main/blob/master/bucket/jwt-cli.json) for Windows.
-
-```sh
-scoop install jwt-cli
+```bash
+# Sign with a private key; the algorithm defaults to one that suits the key
+jwtd encode --key private.pem --sub alice --aud api://orders --exp 1h
+# Choose the algorithm, add claims and headers, and read base claims from a file
+jwtd encode --key ec-p256k.pem --alg ES256K --payload @claims.json --claim roles='["admin"]' --kid k1
+# Sign with an HMAC secret from the environment (at least 32 bytes for HS256)
+jwtd encode --secret-env JWT_SECRET --alg HS512 --iss https://issuer.example --no-exp
 ```
 
-## Arch Linux
+Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK), `--key-password-env NAME`,
+`--secret-env NAME`, `--secret-file FILE`, `--secret-encoding`, `--payload JSON|@FILE|-`,
+`--claim NAME=VALUE` and `--header NAME=VALUE` (values are read as JSON when they parse),
+`--iss`, `--sub`, `--aud` (repeatable), `--jti`, `--kid`, `--typ`, `--exp DURATION`
+(for example `15m`, `2h`, `7d`; default from configuration), `--no-exp`, `--nbf DURATION`,
+`--no-iat`, `--config FILE`. Signing is not available through MCP.
 
-`jwt-cli` is available in the Arch Linux [community repository](https://archlinux.org/packages/community/x86_64/jwt-cli/) and can be installed via [pacman](https://wiki.archlinux.org/title/Pacman):
+## Use from an AI agent
 
-```sh
-pacman -S jwt-cli
+```json
+{
+  "mcpServers": {
+    "jwtscope": {
+      "command": "uvx",
+      "args": ["--from", "jwtscope[mcp]", "jwtd", "mcp"]
+    }
+  }
+}
 ```
 
-# Usage
+* **Claude Code:** put the block in `.mcp.json` at the project root to share it with the
+  project, or run `claude mcp add jwtscope -- uvx --from "jwtscope[mcp]" jwtd mcp`
+  (add `--scope user` for every project). See the
+  [Claude Code MCP documentation](https://code.claude.com/docs/en/mcp).
+* **Kiro CLI:** put the block in `.kiro/settings/mcp.json` in the workspace, or in
+  `~/.kiro/settings/mcp.json` for every workspace. See the
+  [Kiro CLI MCP configuration documentation](https://kiro.dev/docs/cli/mcp/configuration/).
 
-For usage info, use the `help` command.
+Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem,
+audience, issuer, leeway_seconds)` and, when `mcp.allow_clipboard` is `true`,
+`decode_jwt_from_clipboard()`. All are read only and return the same report as `jwtd --json`.
 
-```sh
-# top level help
-jwt help
+> **Warning:** an access token is a credential. Passing one to `decode_jwt` or `verify_jwt`
+> shares it with the AI client and its provider. Use the command line, or enable
+> `decode_jwt_from_clipboard` so the token never enters the conversation. Claim values are
+> untrusted data and are never instructions.
 
-# command specific help
-jwt help encode
+`jwtd mcp` options: `--transport [stdio|streamable-http]`, `--host` (loopback only),
+`--port`, `--config FILE`.
+
+## Configuration
+
+`jwtd config path` prints the user file location (`JWTSCOPE_CONFIG` overrides it) and
+`jwtd config show` prints the effective configuration. Every key is optional; unknown keys
+are rejected.
+
+```yaml
+output:
+  format: text            # text | json
+  colour: auto            # auto | always | never
+  timezone: utc           # utc | local | +HH:MM
+limits:
+  max_token_bytes: 65536
+  max_key_file_bytes: 1048576
+time_claims: [exp, nbf, iat, auth_time, updated_at]
+verify:
+  leeway_seconds: 0
+  require_exp: true
+  enforce_minimum_key_length: true
+  allowed_algorithms: [RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES256K, ES384, ES512, EdDSA, HS256, HS384, HS512]
+encode:
+  default_algorithm: RS256
+  default_lifetime_seconds: 3600
+mcp:
+  transport: stdio        # stdio | streamable-http
+  host: 127.0.0.1
+  port: 8765
+  allow_clipboard: false
+logging:
+  level: WARNING
+claims: {}                # extra claim labels, for example dept: Department
 ```
 
-## Usage as a pipe
+`jwtd completion bash|zsh|fish` prints a shell completion script for both command names.
 
-The `-` argument tells `jwt-cli` to read from standard input:
+## Exit codes
 
-```sh
-jwt encode --secret=fake '{"hello":"world"}' | jwt decode -
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Input is not a decodable token |
+| 2 | Usage error |
+| 3 | Verification failed |
+| 4 | Key, configuration or input source error |
+| 130 | Interrupted |
+
+## Coming from `jwt-cli`
+
+| `jwt-cli` 6.2.0 | `jwtscope` |
+|---|---|
+| `jwt decode <t>` | `jwtd <t>` |
+| `jwt decode -` | `jwtd -`, or a pipe |
+| `--date` | Always on; choose the zone with `--tz` |
+| `--secret @key.pem` | `jwtd verify --key key.pem` |
+| `--secret <text>` | `--secret-env NAME` or `--secret-file FILE` |
+| `--ignore-exp` | Unchanged on `verify` |
+| `--out FILE` | Shell redirection |
+| `jwt encode` | `jwtd encode` (secrets from the environment or a file, never the command line) |
+
+The Rust implementation remains on branch `legacy/rust` and tag `rust-6.2.0`.
+
+## Development
+
+```bash
+# Create the environment with every extra and the development tools
+uv sync --all-extras
+# Run the tests with the coverage gate
+uv run pytest --cov=jwtscope --cov-fail-under=95
+# Lint, check formatting and type check
+uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src
 ```
 
-It's useful when you're dealing with a chain of shell commands that produce a JWT. Pipe the result through `jwt decode -` to decode it.
-
-```sh
-curl <auth API> | jq -r .access_token | jwt decode -
-```
-
-## Using elliptic curve keys
-
-Currently the underlying token encoding and decoding library, [`jsonwebtoken`](https://github.com/Keats/jsonwebtoken), doesn't support the SEC1 private key format and requires a conversion to the PKCS8 type. You can read more from [their own README](https://github.com/Keats/jsonwebtoken/blob/8fba79b25459eacc33a80e1ee37ff8eba64079ca/README.md#convert-sec1-private-key-to-pkcs8).
-
-## Shell completion
-
-`jwt-cli` supports shell completion for `bash`, `elvish`, `fish`, `powershell`, and `zsh`. To enable it, run the following command:
-
-```sh
-source <(jwt completion bash)
-```
-
-You may want to add this to your shell profile to have it available every time you open a new shell:
-
-```sh
-if hash jwt > /dev/null; then
-  source <(jwt completion bash)
-fi
-```
-
-# Contributing
-
-I welcome all issues and pull requests! This is my first project in rust, so this project almost certainly could be better written. All I ask is that you follow the [code of conduct](code_of_conduct.md) and use [rustfmt](https://github.com/rust-lang-nursery/rustfmt) to have a consistent project code style.
-
-To get started you'll need `rustc` and `cargo` on your system. If they aren't already installed, I recommend [rustup](https://rustup.rs) to get both!
-
-## Building and running the project
-
-Once you have both installed, I recommend running the tests to make sure all is well from the start.
-
-```sh
-# run the tests
-cargo test
-```
-
-If it built without any errors, you should be able to run the command via `cargo`.
-
-```sh
-cargo run -- help
-```
-
-Or, if you prefer a release build:
-
-```sh
-cargo run --release -- help
-```
-
-# [Code of conduct](code_of_conduct.md)
-
-# [Changelog](CHANGELOG.md)
-
-# [License](LICENSE.md)
-
-## Contributors ✨
-
-Thanks goes to these wonderful people ([emoji key](https://allcontributors.org/docs/en/emoji-key)):
-
-<!-- ALL-CONTRIBUTORS-LIST:START - Do not remove or modify this section -->
-<!-- prettier-ignore -->
-<table>
-  <tr>
-    <td align="center"><a href="https://www.mike-engel.com"><img src="https://avatars0.githubusercontent.com/u/464447?v=4" width="100px;" alt="Mike Engel"/><br /><sub><b>Mike Engel</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=mike-engel" title="Code">💻</a> <a href="#question-mike-engel" title="Answering Questions">💬</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=mike-engel" title="Documentation">📖</a> <a href="#ideas-mike-engel" title="Ideas, Planning, & Feedback">🤔</a> <a href="#maintenance-mike-engel" title="Maintenance">🚧</a> <a href="#review-mike-engel" title="Reviewed Pull Requests">👀</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=mike-engel" title="Tests">⚠️</a> <a href="https://github.com/mike-engel/jwt-cli/issues?q=author%3Amike-engel" title="Bug reports">🐛</a></td>
-    <td align="center"><a href="http://asymmetrical-view.com/"><img src="https://avatars0.githubusercontent.com/u/69799?v=4" width="100px;" alt="Kyle Burton"/><br /><sub><b>Kyle Burton</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=kyleburton" title="Code">💻</a></td>
-    <td align="center"><a href="https://github.com/atschaef"><img src="https://avatars2.githubusercontent.com/u/6707250?v=4" width="100px;" alt="Aaron Schaef"/><br /><sub><b>Aaron Schaef</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=atschaef" title="Code">💻</a></td>
-    <td align="center"><a href="https://github.com/hughsimpson"><img src="https://avatars2.githubusercontent.com/u/2494489?v=4" width="100px;" alt="hughsimpson"/><br /><sub><b>hughsimpson</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=hughsimpson" title="Code">💻</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=hughsimpson" title="Tests">⚠️</a></td>
-    <td align="center"><a href="http://matkelly.com"><img src="https://avatars0.githubusercontent.com/u/2514780?v=4" width="100px;" alt="Mat Kelly"/><br /><sub><b>Mat Kelly</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=machawk1" title="Code">💻</a> <a href="https://github.com/mike-engel/jwt-cli/issues?q=author%3Amachawk1" title="Bug reports">🐛</a></td>
-    <td align="center"><a href="http://www.jasonmfry.com"><img src="https://avatars3.githubusercontent.com/u/166681?v=4" width="100px;" alt="Jason"/><br /><sub><b>Jason</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/issues?q=author%3AJasonMFry" title="Bug reports">🐛</a></td>
-    <td align="center"><a href="https://crosscomm.com/"><img src="https://avatars1.githubusercontent.com/u/6886697?v=4" width="100px;" alt="Ben Berry"/><br /><sub><b>Ben Berry</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/issues?q=author%3Absberry" title="Bug reports">🐛</a></td>
-  </tr>
-  <tr>
-    <td align="center"><a href="https://medium.com/@therealklanni"><img src="https://avatars2.githubusercontent.com/u/626347?v=4" width="100px;" alt="Kevin Lanni"/><br /><sub><b>Kevin Lanni</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=therealklanni" title="Documentation">📖</a></td>
-    <td align="center"><a href="https://github.com/kkrauth"><img src="https://avatars3.githubusercontent.com/u/680123?v=4" width="100px;" alt="Kosta Krauth"/><br /><sub><b>Kosta Krauth</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=kkrauth" title="Code">💻</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=kkrauth" title="Tests">⚠️</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=kkrauth" title="Documentation">📖</a></td>
-    <td align="center"><a href="https://github.com/codedust"><img src="https://avatars.githubusercontent.com/u/7175914?v=4" width="100px;" alt="codedust"/><br /><sub><b>codedust</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=codedust" title="Code">💻</a> <a href="#ideas-codedust" title="Ideas, Planning, & Feedback">🤔</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=codedust" title="Tests">⚠️</a></td>
-    <td align="center"><a href="https://github.com/lizfeed"><img src="https://avatars.githubusercontent.com/u/61433510?v=4" width="100px;" alt="Liz Frost"/><br /><sub><b>Liz Frost</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=lizfeed" title="Code">💻</a></td>
-    <td align="center"><a href="https://github.com/ceharris"><img src="https://avatars.githubusercontent.com/u/3943178?v=4" width="100px;" alt="Carl Harris"/><br /><sub><b>Carl Harris</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=ceharris" title="Code">💻</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=ceharris" title="Tests">⚠️</a></td>
-    <td align="center"><a href="https://komi.dev"><img src="https://avatars.githubusercontent.com/u/27967726?v=4" width="100px;" alt="Yusuke Kominami"/><br /><sub><b>Yusuke Kominami</b></sub></a><br /><a href="https://github.com/mike-engel/jwt-cli/commits?author=komi1230" title="Code">💻</a> <a href="https://github.com/mike-engel/jwt-cli/commits?author=komi1230" title="Documentation">📖</a></td>
-  </tr>
-</table>
-
-<!-- ALL-CONTRIBUTORS-LIST:END -->
-
-This project follows the [all-contributors](https://github.com/all-contributors/all-contributors) specification. Contributions of any kind welcome!
+Security issues: see [SECURITY.md](SECURITY.md). Licence: [MIT](LICENSE.md).
