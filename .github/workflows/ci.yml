@@ -50,4 +50,4 @@ jobs:
       - name: Install
         run: uv sync --all-extras --locked
       - name: Test
-        run: uv run pytest --cov=jwtscope --cov-report=term-missing
+        run: uv run pytest --cov=jwtscope --cov-report=term-missing --cov-fail-under=95

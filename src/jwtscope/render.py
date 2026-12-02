@@ -1,0 +1,209 @@
+"""Render a report as text or JSON."""
+
+import json
+import textwrap
+import unicodedata
+from collections.abc import Mapping
+from typing import Any, Final
+
+import click
+
+from jwtscope.report import Report, TimeInfo
+
+INDENT: Final = "  "
+_STATE_TEXT: Final = {
+    "active": "ACTIVE",
+    "expired": "EXPIRED",
+    "not_yet_valid": "NOT YET VALID",
+    "no_expiry": "NO EXPIRY",
+    "unknown": "UNKNOWN",
+}
+_STATE_COLOUR: Final = {
+    "active": "green",
+    "expired": "red",
+    "not_yet_valid": "red",
+    "no_expiry": "yellow",
+    "unknown": "yellow",
+}
+_TIME_LABELS: Final = {"exp": "Expires", "nbf": "Not before"}
+_MIN_VALUE_WIDTH: Final = 20
+
+
+def escape_control(text: str) -> str:
+    """Replace every Unicode control or format character with a ``\\uXXXX`` escape."""
+    return "".join(
+        f"\\u{ord(ch):04x}" if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in text
+    )
+
+
+def use_colour(setting: str, *, isatty: bool, env: Mapping[str, str]) -> bool:
+    """Decide whether to emit ANSI colour."""
+    if setting == "never":
+        return False
+    if setting == "always":
+        return True
+    return isatty and not env.get("NO_COLOR")
+
+
+def render_json(report: Report) -> str:
+    """Render the report as stable, indented JSON."""
+    return json.dumps(report, indent=2, ensure_ascii=False)
+
+
+def _style(text: str, colour: bool, **styles: Any) -> str:
+    return click.style(text, **styles) if colour else text
+
+
+def _scalar(value: Any) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        return " ".join(value)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    width = max(width, 1)
+    lines: list[str] = []
+    for paragraph in text.split("\n") or [""]:
+        wrapped = textwrap.wrap(
+            paragraph,
+            width=width,
+            break_long_words=True,
+            break_on_hyphens=False,
+            drop_whitespace=True,
+        )
+        lines.extend(wrapped or [""])
+    return lines
+
+
+def _rows(entries: list[tuple[str, str, str]], width: int, colour: bool) -> list[str]:
+    """Lay out ``(name, value, note)`` rows in aligned columns that never exceed ``width``."""
+    if not entries:
+        return []
+    key_width = min(max(len(k) for k, _, _ in entries), 24)
+    value_col = len(INDENT) + key_width + 2
+    value_width = max(width - value_col, _MIN_VALUE_WIDTH)
+    lines: list[str] = []
+    for key, value, note in entries:
+        prefix = f"{INDENT}{key.ljust(key_width)}  "
+        if len(prefix) > value_col:
+            lines.extend(_wrap(f"{INDENT}{key}", width))
+            prefix = " " * value_col
+        wrapped = _wrap(value, value_width)
+        note_text = f"  {note}" if note else ""
+        if len(wrapped) == 1 and len(prefix) + len(wrapped[0]) + len(note_text) <= width:
+            lines.append(f"{prefix}{wrapped[0]}{_style(note_text, colour, dim=True)}")
+            continue
+        lines.append(f"{prefix}{wrapped[0]}")
+        lines.extend(" " * value_col + chunk for chunk in wrapped[1:])
+        if note:
+            lines.extend(
+                " " * value_col + _style(chunk, colour, dim=True)
+                for chunk in _wrap(note, value_width)
+            )
+    return lines
+
+
+def _time_note(name: str, info: TimeInfo, label: str) -> str:
+    if info["iso"] is None:
+        return f"{label}, out of range"
+    relative = info["relative"] or ""
+    if name == "exp":
+        word = "Expired" if relative.endswith("ago") else "Expires"
+        return f"{info['iso']}  {word} {relative}"
+    return f"{info['iso']}  {label}, {relative}"
+
+
+def _banner(report: Report, colour: bool) -> str:
+    kind = "JWE" if report["kind"] == "jwe" else "JWT"
+    alg = report["algorithm"]["alg"] or "?"
+    if report["kind"] == "jwe":
+        enc = report["algorithm"]["enc"] or "?"
+        state = _style("payload is encrypted", colour, fg="yellow")
+        return f"{kind}  {alg} {enc}  {state}"
+    signature = report["signature"]
+    if signature["verified"]:
+        state = _style("signature VERIFIED", colour, fg="green", bold=True)
+        return f"{kind}  {alg}  {state} ({escape_control(signature['detail'])})"
+    state = _style("signature NOT verified (decode only)", colour, fg="red", bold=True)
+    return f"{kind}  {alg}  {state}"
+
+
+def _status_line(report: Report, colour: bool) -> str:
+    status = report["status"]
+    state = status["state"]
+    text = _STATE_TEXT[state]
+    exp_info = report["times"].get("exp")
+    relative = exp_info["relative"] if exp_info else None
+    if state == "active" and relative:
+        text = f"{text}, expires {relative}"
+    elif state == "expired" and relative:
+        text = f"{text} {relative}"
+    elif state == "not_yet_valid" and "nbf" in report["times"]:
+        text = f"{text}, valid from {report['times']['nbf']['relative']}"
+    elif state == "unknown" and report["kind"] == "jwe":
+        text = f"{text}, claims are encrypted"
+    return INDENT + _style(text, colour, fg=_STATE_COLOUR[state], bold=True)
+
+
+def render_text(report: Report, glossary: Mapping[str, str], *, colour: bool, width: int) -> str:
+    """Render the report for a person reading a terminal."""
+    width = max(width, 40)
+    out: list[str] = [_banner(report, colour), ""]
+
+    def section(title: str) -> None:
+        out.append(_style(title, colour, bold=True))
+
+    section("Header")
+    header_rows = [
+        (escape_control(k), escape_control(_scalar(v)), "") for k, v in report["header"].items()
+    ]
+    if report["algorithm"]["description"]:
+        header_rows = [
+            (k, v, escape_control(report["algorithm"]["description"] or "") if k == "alg" else "")
+            for k, v, _ in header_rows
+        ]
+    out.extend(_rows(header_rows, width, colour))
+    out.append("")
+
+    if report["claims"] is not None:
+        section("Claims")
+        rows: list[tuple[str, str, str]] = []
+        for key, value in report["claims"].items():
+            label = glossary.get(key, "")
+            info = report["times"].get(key)
+            if info is not None:
+                value_text = _scalar(info["epoch"])
+                note = _time_note(key, info, label or _TIME_LABELS.get(key, key))
+            else:
+                value_text = _scalar(value)
+                note = label
+            rows.append((escape_control(key), escape_control(value_text), escape_control(note)))
+        out.extend(_rows(rows, width, colour))
+        out.append("")
+    elif report["payload_text"] is not None:
+        section("Payload")
+        out.extend(
+            INDENT + line for line in _wrap(escape_control(report["payload_text"]), width - 2)
+        )
+        out.append("")
+
+    section("Status")
+    out.append(_status_line(report, colour))
+
+    if report["signature"]["checks"]:
+        out.append("")
+        section("Checks")
+        out.extend(
+            _rows([(k, v, "") for k, v in report["signature"]["checks"].items()], width, colour)
+        )
+
+    if report["warnings"]:
+        out.append("")
+        section("Warnings")
+        for warning in report["warnings"]:
+            wrapped = _wrap(escape_control(warning), width - 4)
+            out.append(_style(f"{INDENT}- {wrapped[0]}", colour, fg="yellow"))
+            out.extend(_style(f"{INDENT}  {line}", colour, fg="yellow") for line in wrapped[1:])
+    return "\n".join(out)

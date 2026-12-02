@@ -1,0 +1,51 @@
+# JOSE algorithm glossary used when decoding. Sources: RFC 7518 (JWA),
+# RFC 8037 (EdDSA, ECDH-ES with X25519/X448), RFC 8812 (ES256K), RFC 9864
+# (fully specified algorithms) and the IANA JOSE registry.
+jws:
+  HS256: HMAC using SHA-256
+  HS384: HMAC using SHA-384
+  HS512: HMAC using SHA-512
+  RS256: RSASSA-PKCS1-v1_5 using SHA-256
+  RS384: RSASSA-PKCS1-v1_5 using SHA-384
+  RS512: RSASSA-PKCS1-v1_5 using SHA-512
+  PS256: RSASSA-PSS using SHA-256 and MGF1 with SHA-256
+  PS384: RSASSA-PSS using SHA-384 and MGF1 with SHA-384
+  PS512: RSASSA-PSS using SHA-512 and MGF1 with SHA-512
+  ES256: ECDSA using P-256 and SHA-256
+  ES384: ECDSA using P-384 and SHA-384
+  ES512: ECDSA using P-521 and SHA-512
+  ES256K: ECDSA using secp256k1 and SHA-256
+  EdDSA: EdDSA signature (Ed25519 or Ed448)
+  Ed25519: EdDSA using the Ed25519 curve
+  Ed448: EdDSA using the Ed448 curve
+  ML-DSA-44: ML-DSA-44 post-quantum signature
+  ML-DSA-65: ML-DSA-65 post-quantum signature
+  ML-DSA-87: ML-DSA-87 post-quantum signature
+  none: No digital signature or MAC
+jwe_alg:
+  RSA1_5: RSAES-PKCS1-v1_5 key encryption (deprecated)
+  RSA-OAEP: RSAES OAEP using default parameters
+  RSA-OAEP-256: RSAES OAEP using SHA-256 and MGF1 with SHA-256
+  RSA-OAEP-384: RSAES OAEP using SHA-384 and MGF1 with SHA-384
+  RSA-OAEP-512: RSAES OAEP using SHA-512 and MGF1 with SHA-512
+  A128KW: AES Key Wrap using a 128-bit key
+  A192KW: AES Key Wrap using a 192-bit key
+  A256KW: AES Key Wrap using a 256-bit key
+  dir: Direct use of a shared symmetric key
+  ECDH-ES: ECDH-ES using Concat KDF
+  ECDH-ES+A128KW: ECDH-ES using Concat KDF and A128KW
+  ECDH-ES+A192KW: ECDH-ES using Concat KDF and A192KW
+  ECDH-ES+A256KW: ECDH-ES using Concat KDF and A256KW
+  A128GCMKW: Key wrapping with AES GCM using a 128-bit key
+  A192GCMKW: Key wrapping with AES GCM using a 192-bit key
+  A256GCMKW: Key wrapping with AES GCM using a 256-bit key
+  PBES2-HS256+A128KW: PBES2 with HMAC SHA-256 and A128KW
+  PBES2-HS384+A192KW: PBES2 with HMAC SHA-384 and A192KW
+  PBES2-HS512+A256KW: PBES2 with HMAC SHA-512 and A256KW
+jwe_enc:
+  A128CBC-HS256: AES-128-CBC with HMAC SHA-256
+  A192CBC-HS384: AES-192-CBC with HMAC SHA-384
+  A256CBC-HS512: AES-256-CBC with HMAC SHA-512
+  A128GCM: AES GCM using a 128-bit key
+  A192GCM: AES GCM using a 192-bit key
+  A256GCM: AES GCM using a 256-bit key
