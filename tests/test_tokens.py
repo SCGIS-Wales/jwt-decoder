@@ -192,13 +192,39 @@ def test_loads_json_refuses_numbers_json_cannot_hold(text: str, message: str) ->
         loads_json(text)
 
 
-def test_loads_json_keeps_big_integers_and_refuses_deep_nesting() -> None:
+def test_loads_json_keeps_big_integers_and_refuses_unclosed_nesting() -> None:
     assert loads_json("[123456789012345678901234567890, 1.5]") == [
         123456789012345678901234567890,
         1.5,
     ]
-    with pytest.raises(ValueError, match="nested too deeply"):
+    with pytest.raises(ValueError):
         loads_json(DEEP)
+
+
+@pytest.mark.parametrize("levels", [101, 100_000])
+def test_loads_json_refuses_deep_nesting_whatever_the_stack(levels: int) -> None:
+    with pytest.raises(ValueError, match=r"nested too deeply \(more than 100 levels\)"):
+        loads_json("[" * levels + "]" * levels)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        loads_json('{"a":' * levels + "1" + "}" * levels)
+
+
+def test_loads_json_accepts_nesting_up_to_the_limit() -> None:
+    assert loads_json("[" * 100 + "]" * 100) is not None
+    value = loads_json('{"a":' * 99 + "[1]" + "}" * 99)
+    for _ in range(99):
+        value = value["a"]
+    assert value == [1]
+    assert loads_json('"[[["') == "[[["
+
+
+def test_loads_json_reports_a_recursion_error_as_too_deep(monkeypatch: pytest.MonkeyPatch) -> None:
+    def overflow(*args: object, **kwargs: object) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr("jwtscope.tokens.json.loads", overflow)
+    with pytest.raises(ValueError, match="nested too deeply"):
+        loads_json("[]")
 
 
 def test_payload_with_a_non_finite_number_is_named() -> None:

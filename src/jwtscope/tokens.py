@@ -10,6 +10,7 @@ from typing import Any, Final, Literal, TypedDict
 from jwtscope.errors import TokenFormatError
 
 TOKEN_RESPONSE_KEYS: Final = ("access_token", "id_token", "token")
+MAX_JSON_DEPTH: Final = 100  # lists and objects nested deeper than this are refused
 
 _BOM: Final = "﻿"
 INVISIBLE: Final = frozenset("\u00ad\u180e\u200b\u200c\u200d\u2060\ufeff")
@@ -35,14 +36,36 @@ def _finite_float(text: str) -> float:
     return value
 
 
+def _too_deep() -> ValueError:
+    return ValueError(f"JSON is nested too deeply (more than {MAX_JSON_DEPTH} levels)")
+
+
+def _check_depth(value: Any) -> None:
+    """Refuse lists and objects nested more than ``MAX_JSON_DEPTH`` levels deep.
+
+    Checked after parsing and without recursion, so the limit is the same whatever stack the
+    interpreter has, and code that walks the value later cannot run out of stack."""
+    pending: list[tuple[Any, int]] = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise _too_deep()
+        children = item.values() if isinstance(item, dict) else item
+        pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+
+
 def loads_json(text: str | bytes, **options: Any) -> Any:
     """Parse JSON as RFC 8259 defines it: ``NaN``, ``Infinity`` and numbers beyond the range
-    of a double are refused, because they cannot be written back as JSON. Nesting too deep
-    to parse is a ``ValueError`` too, so every caller handles all bad input in one place."""
+    of a double are refused, because they cannot be written back as JSON. Nesting deeper
+    than ``MAX_JSON_DEPTH`` is a ``ValueError`` too, so every caller handles all bad input
+    in one place."""
     try:
-        return json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
+        value = json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
     except RecursionError:
-        raise ValueError("JSON is nested too deeply") from None
+        raise _too_deep() from None
+    if isinstance(value, (dict, list)):
+        _check_depth(value)
+    return value
 
 
 class ParsedToken(TypedDict):
