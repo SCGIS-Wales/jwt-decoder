@@ -4,8 +4,9 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x | Yes |
-| Rust `jwt-cli` 6.x (branch `legacy/rust`) | No |
+| Latest release on PyPI | Yes |
+| Older releases | No; upgrade to the latest |
+| Rust `jwt-cli` 6.x (tag `rust-6.2.0`) | No; its crates have published advisories |
 
 ## Reporting a vulnerability
 
@@ -27,7 +28,7 @@ You should receive an acknowledgement within five working days.
 | Token leakage in logs | A token, key or secret never appears in a log record or an error message; tests assert this. |
 | Resource exhaustion | Token and key file sizes are capped from configuration before any decoding. |
 | Malicious configuration | `yaml.safe_load` only, unknown keys rejected, values validated. |
-| Supply chain | Small base dependency set (click and PyYAML), `uv.lock` committed, actions pinned by commit SHA, least privilege workflow permissions, `pip-audit` and CodeQL in CI, PyPI trusted publishing with attestations. |
+| Supply chain | Small base dependency set (click and PyYAML), `uv.lock` committed, exact uv and hatchling versions, actions pinned by commit SHA and audited with zizmor, least privilege workflow permissions, `pip-audit` and CodeQL in CI, Dependabot with a seven day cooldown, PyPI trusted publishing with attestations, and every release ships `SHA256SUMS`, a CycloneDX SBOM and build provenance. See [RELEASING.md](RELEASING.md). |
 | Open network listener | The MCP HTTP transport refuses any host that is not a loopback address. |
 | AI clients minting tokens | Signing (`jwtd encode`) is available on the command line only and is never exposed as an MCP tool. |
 

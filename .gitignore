@@ -17,3 +17,6 @@ htmlcov/
 .ruff_cache/
 .hypothesis/
 Claude outputs/
+coverage.json
+.smoke/
+.sbom/

@@ -199,7 +199,8 @@ claims: {}                # extra claim labels, for example dept: Department
 | `--out FILE` | Shell redirection |
 | `jwt encode` | `jwtd encode` (secrets from the environment or a file, never the command line) |
 
-The Rust implementation remains on branch `legacy/rust` and tag `rust-6.2.0`.
+The Rust implementation is kept at tag `rust-6.2.0` for reference only. It is unsupported
+and its crates have published security advisories.
 
 ## Development
 

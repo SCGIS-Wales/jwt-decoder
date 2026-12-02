@@ -1,0 +1,115 @@
+"""Smoke test an installed jwtscope wheel by running it the way a user would.
+
+Run it with the interpreter of the environment that holds the wheel, for example
+``.smoke/bin/python -I scripts/smoke_wheel.py``. Each passing check prints
+``ok: <name>``; the first failure stops the run with exit code 1.
+"""
+
+import asyncio
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+TIMEOUT_SECONDS = 60
+VERSION_PATTERN = re.compile(r"^jwtscope \d+\.\d+\.\d+")
+REQUIRED_TOOLS = frozenset({"decode_jwt", "verify_jwt"})
+CHILD_ENV = {"JWTSCOPE_CONFIG": "", "PYTHONIOENCODING": "utf-8"}
+
+
+class SmokeError(Exception):
+    """A smoke check found the installed package misbehaving."""
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+SAMPLE_TOKEN = ".".join(
+    (
+        _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode()),
+        _b64(json.dumps({"sub": "smoke", "iat": 1796216400}).encode()),
+        _b64(b"not a real signature"),
+    )
+)
+
+
+def jwtd_path() -> Path:
+    """Return the ``jwtd`` console script installed beside this interpreter."""
+    name = "jwtd.exe" if os.name == "nt" else "jwtd"
+    return Path(sys.executable).parent / name
+
+
+def run_jwtd(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the installed ``jwtd`` with a clean configuration."""
+    return subprocess.run(
+        [str(jwtd_path()), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env={**os.environ, **CHILD_ENV},
+        timeout=TIMEOUT_SECONDS,
+        check=False,
+    )
+
+
+def check_version() -> None:
+    result = run_jwtd("--version")
+    if result.returncode != 0 or not VERSION_PATTERN.match(result.stdout):
+        raise SmokeError(f"unexpected version output {result.stdout!r} (exit {result.returncode})")
+
+
+def check_decode() -> None:
+    result = run_jwtd(SAMPLE_TOKEN)
+    if result.returncode != 0 or "signature NOT verified" not in result.stdout:
+        raise SmokeError(f"decoding the sample token failed (exit {result.returncode})")
+
+
+async def _tool_names() -> list[str]:
+    from mcp import Client, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    params = StdioServerParameters(command=str(jwtd_path()), args=["mcp"], env=dict(CHILD_ENV))
+    async with Client(stdio_client(params)) as client:
+        return [tool.name for tool in (await client.list_tools()).tools]
+
+
+def check_mcp() -> None:
+    names = asyncio.run(asyncio.wait_for(_tool_names(), TIMEOUT_SECONDS))
+    missing = REQUIRED_TOOLS - set(names)
+    if missing:
+        raise SmokeError(f"the MCP server lacks {', '.join(sorted(missing))}")
+
+
+CHECKS: dict[str, Callable[[], None]] = {
+    "version": check_version,
+    "decode": check_decode,
+    "mcp": check_mcp,
+}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Run the named checks, or all of them, and return a process exit code."""
+    names = list(argv) if argv else list(CHECKS)
+    unknown = [name for name in names if name not in CHECKS]
+    if unknown:
+        print(f"unknown check: {', '.join(unknown)}", file=sys.stderr)
+        return 2
+    for name in names:
+        try:
+            CHECKS[name]()
+        except Exception as exc:  # any failure, expected or not, fails the check
+            print(f"FAILED: {name}: {exc}", file=sys.stderr)
+            return 1
+        print(f"ok: {name}")
+    print("smoke: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
