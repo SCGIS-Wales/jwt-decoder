@@ -75,12 +75,12 @@
 - [x] **4.4 Rendering.** `render_text(report, *, colour, width, show_summary=True)`, `format_value(value, width)`; comma lists, one per line when long, trees to depth four; `custom claim` labels; golden files under `tests/golden/` with `--update-golden`; `--no-summary`.
 - [x] **4.5 Verification additions.** `--tenant`, `--require-claim` via `verify.parse_requirement`, shared key warning, Graph explanation, MCP `required_claims` and `expected_claims`, `verify.required_claims`.
 - [x] **4.6 Conveniences.** Typed `--claim`/`--header` (`NAME=TEXT`, `NAME:=JSON`), `--get`, `--require-active` (exit 5), `@FILE`, IANA zones, paste window, `tokens.strip_invisible`, `config init`.
-- [ ] **4.7 Ship.**
+- [x] **4.7 Ship.**
 
 ## Phase 5: `feat: verify with keys from OpenID Connect discovery or a JWKS URL`
 
-- [ ] **5.1 Fetching.** `config.FetchConfig`; `fetch.py`: `Fetched`, `make_ssl_context(cafile=None)` (truststore unless a CA file is set), `fetch_json(...)` (HTTPS only, three redirects, size cap, retries with backoff and `Retry-After`); `tests/https_server.py` with a test CA.
-- [ ] **5.2 Discovery and cache.** `Discovery`, `discover(...)` (issuer must match, `{tenantid}` templates for `common`, `organizations`, `consumers`), `pinned_issuers(...)` (empty for templates), `cache_file(...)`, `load_remote_keys(...)` (TTL, refresh on unknown kid, stale use with a warning, public members only, owner only files).
-- [ ] **5.3 Wiring.** `verify --oidc`, `--jwks-url`; MCP `oidc_issuer` and `jwks_url` behind `mcp.allow_network` and `mcp.allowed_key_urls`; `mcp --print-config claude|kiro|vscode` via `mcp_client_config(client, command)`.
-- [ ] **5.4 Documentation and live check.** README recipes (Entra, AD FS rollover, JWE, MCP), SECURITY rows (§6.12), `scripts/live_check.py` and weekly `live-check.yml` (not required).
+- [x] **5.1 Fetching.** `config.FetchConfig`; `fetch.py`: `Fetched`, `make_ssl_context(cafile=None)` (truststore unless a CA file is set), `fetch_json(...)` (HTTPS only, three redirects, size cap, retries with backoff and `Retry-After`); `tests/https_server.py` with a test CA.
+- [x] **5.2 Discovery and cache.** `Discovery`, `discover(...)` (issuer must match, `{tenantid}` templates for `common`, `organizations`, `consumers`), `pinned_issuers(...)` (empty for templates), `cache_file(...)`, `load_remote_keys(...)` (TTL, refresh on unknown kid, stale use with a warning, public members only, owner only files).
+- [x] **5.3 Wiring.** `verify --oidc`, `--jwks-url`; MCP `oidc_issuer` and `jwks_url` behind `mcp.allow_network` and `mcp.allowed_key_urls`; `mcp --print-config claude|kiro|vscode` via `mcp_client_config(client, command)`.
+- [x] **5.4 Documentation and live check.** README recipes (Entra, AD FS rollover, JWE, MCP), SECURITY rows (§6.12), `scripts/live_check.py` and weekly `live-check.yml` (not required).
 - [ ] **5.5 Ship**, then confirm the release pull request proposes 1.0.0 and hand it over with the manual steps of §7.6.

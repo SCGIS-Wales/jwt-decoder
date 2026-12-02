@@ -9,8 +9,9 @@ Summary
   Granted      scopes Orders.Read, Orders.Write
   Lifetime     1 h, issued 1 min ago, expires in 59 min
   Note         group overage: the groups were replaced by a Microsoft Graph link (see _claim_names)
-  Verify with  save https://login.microsoftonline.com/<your tenant id>/discovery/keys as keys.json,
-               then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>
+  Verify with  jwtd verify --jwks-url
+               https://login.microsoftonline.com/<your tenant id>/discovery/keys --tenant
+               <your tenant id> --aud <your API>
 
 Header
   typ  JWT

@@ -7,6 +7,7 @@ exposed to AI clients.
 
 import ipaddress
 import json
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
@@ -55,16 +56,38 @@ SERVER_INSTRUCTIONS: Final = (
 
 LOOPBACK_NAMES: Final = ("localhost", "localhost.localdomain", "ip6-localhost")
 
+MCP_CLIENTS: Final = ("claude", "kiro", "vscode")
+SERVER_COMMAND: Final = ("uvx", "--from", "jwtscope[mcp]", "jwtd", "mcp")
+CLIENT_FILES: Final = {
+    "claude": ".mcp.json at the project root (or: claude mcp add jwtscope -- "
+    'uvx --from "jwtscope[mcp]" jwtd mcp)',
+    "kiro": ".kiro/settings/mcp.json in the workspace, or ~/.kiro/settings/mcp.json",
+    "vscode": ".vscode/mcp.json in the workspace",
+}
+NETWORK_OFF: Final = (
+    "fetching keys is switched off for MCP; set mcp.allow_network: true and list the URL "
+    "prefix in mcp.allowed_key_urls"
+)
 
-def _annotations() -> Any:
+
+def _annotations(*, open_world: bool = False) -> Any:
     from mcp.types import ToolAnnotations
 
     return ToolAnnotations(
         read_only_hint=True,
         destructive_hint=False,
         idempotent_hint=True,
-        open_world_hint=False,
+        open_world_hint=open_world,
     )
+
+
+def mcp_client_config(client: str, command: Sequence[str] = SERVER_COMMAND) -> dict[str, Any]:
+    """The configuration block that registers this server with ``client``."""
+    program, *args = command
+    server: dict[str, Any] = {"command": program, "args": args}
+    if client == "vscode":
+        return {"servers": {APP_NAME: {"type": "stdio", **server}}}
+    return {"mcpServers": {APP_NAME: server}}
 
 
 def decode_report(token: str, timezone: str, cfg: Config) -> Report:
@@ -94,6 +117,43 @@ def inline_keys(cfg: Config, jwks_json: str | None, public_key_pem: str | None) 
     return keys.keys_from_der_or_pem(text.encode("utf-8"), "public_key_pem", "verify")
 
 
+def check_key_url(cfg: Config, url: str) -> None:
+    """Refuse ``url`` unless the configuration lets the MCP server fetch it."""
+    from jwtscope.remote import url_allowed
+
+    if not cfg["mcp"]["allow_network"]:
+        raise ConfigError(NETWORK_OFF)
+    if not url_allowed(url, cfg["mcp"]["allowed_key_urls"]):
+        raise ConfigError(f"{url} is not under an entry of mcp.allowed_key_urls")
+
+
+def fetched_keys(
+    cfg: Config, *, oidc_issuer: str | None, jwks_url: str | None, kid: object
+) -> tuple[KeySet, list[str]]:
+    """Keys from an allowed discovery document or JWKS URL, and the issuers discovery pins.
+    Every URL is checked against ``mcp.allowed_key_urls``: the one given, the ``jwks_uri``
+    a discovery document names, and every redirect."""
+    from jwtscope import fetch, remote
+
+    first = remote.issuer_and_discovery_url(oidc_issuer)[1] if oidc_issuer else str(jwks_url)
+    check_key_url(cfg, first)
+    prefixes = cfg["mcp"]["allowed_key_urls"]
+    opener = fetch.build_opener(
+        fetch.context_from_env(os.environ), allow=lambda url: remote.url_allowed(url, prefixes)
+    )
+    fetcher = remote.make_fetcher(cfg, os.environ, opener=opener)
+    issuers: list[str] = []
+    warnings: list[str] = []
+    if oidc_issuer is not None:
+        discovery, warnings = remote.discover(oidc_issuer, fetcher)
+        jwks_url = discovery["jwks_uri"]
+        issuers = remote.pinned_issuers(discovery)
+    url = str(jwks_url)
+    check_key_url(cfg, url)
+    key_set = remote.load_remote_keys(url, fetcher, kid=kid if isinstance(kid, str) else None)
+    return KeySet(keys=key_set["keys"], warnings=[*warnings, *key_set["warnings"]]), issuers
+
+
 def verify_report(
     token: str,
     cfg: Config,
@@ -106,14 +166,28 @@ def verify_report(
     tenant: str | None = None,
     required_claims: Sequence[str] = (),
     expected_claims: Mapping[str, Any] | None = None,
+    oidc_issuer: str | None = None,
+    jwks_url: str | None = None,
 ) -> Report:
-    """Decode and verify ``token`` against inline public key material."""
+    """Decode and verify ``token`` against inline public key material, or keys fetched from
+    an allowed discovery document or JWKS URL."""
     from jwtscope import verify as verifier
 
     report = decode_report(token, cfg["output"]["timezone"], cfg)
     if report["kind"] == "jwe":
         raise KeyMaterialError("token is encrypted (JWE); it cannot be verified here")
-    key_set = inline_keys(cfg, jwks_json, public_key_pem)
+    sources = (jwks_json, public_key_pem, oidc_issuer, jwks_url)
+    if sum(source is not None for source in sources) != 1:
+        raise KeyMaterialError(
+            "supply exactly one of jwks_json, public_key_pem, oidc_issuer and jwks_url"
+        )
+    vouched: list[str] = []
+    if oidc_issuer is not None or jwks_url is not None:
+        key_set, vouched = fetched_keys(
+            cfg, oidc_issuer=oidc_issuer, jwks_url=jwks_url, kid=report["header"].get("kid")
+        )
+    else:
+        key_set = inline_keys(cfg, jwks_json, public_key_pem)
     knowledge = load_knowledge(cfg)
     try:
         tenant_issuers = verifier.tenant_issuers([tenant] if tenant else [], knowledge["profiles"])
@@ -122,7 +196,7 @@ def verify_report(
     options = verifier.options_from_config(
         cfg,
         audiences=[audience] if audience else [],
-        issuers=[*([issuer] if issuer else []), *tenant_issuers],
+        issuers=[*([issuer] if issuer else []), *tenant_issuers, *vouched],
         leeway_seconds=leeway_seconds,
         required_claims=verifier.claim_requirements(cfg, required_claims, expected_claims),
     )
@@ -160,6 +234,7 @@ def build_server(cfg: Config) -> "MCPServer":
         log_level=cast(LogLevel, cfg["logging"]["level"].upper()),
     )
     annotations = _annotations()
+    network = cfg["mcp"]["allow_network"]
 
     @server.tool(
         name="decode_jwt",
@@ -182,8 +257,10 @@ def build_server(cfg: Config) -> "MCPServer":
         description=(
             "Verify a JWT signature with an inline public key (PEM public key or X.509 "
             "certificate) or a JWKS document, and validate exp, nbf and optionally aud and "
-            "iss. Supply exactly one of jwks_json and public_key_pem. Symmetric keys are "
-            "refused. tenant (a Microsoft Entra tenant ID) accepts that tenant's issuers; "
+            "iss. Supply exactly one of jwks_json, public_key_pem, oidc_issuer and jwks_url; "
+            "the last two fetch keys and work only when the server allows the URL "
+            "(mcp.allow_network and mcp.allowed_key_urls). Symmetric keys are refused. "
+            "tenant (a Microsoft Entra tenant ID) accepts that tenant's issuers; "
             "pin it, or issuer, for Entra tokens, whose keys every tenant shares. "
             "required_claims takes NAME, NAME=TEXT or NAME:=JSON entries; expected_claims "
             "maps claim names to the exact JSON values they must have. Supports RS256/384/512, "
@@ -193,7 +270,7 @@ def build_server(cfg: Config) -> "MCPServer":
             "back with signature.verified false and the reason in signature.detail. "
             + UNTRUSTED_NOTE
         ),
-        annotations=annotations,
+        annotations=_annotations(open_world=network),
     )
     def verify_jwt(
         token: str,
@@ -205,6 +282,8 @@ def build_server(cfg: Config) -> "MCPServer":
         tenant: str | None = None,
         required_claims: list[str] | None = None,
         expected_claims: dict[str, Any] | None = None,
+        oidc_issuer: str | None = None,
+        jwks_url: str | None = None,
     ) -> Report:
         try:
             return verify_report(
@@ -218,6 +297,8 @@ def build_server(cfg: Config) -> "MCPServer":
                 tenant=tenant,
                 required_claims=required_claims or (),
                 expected_claims=expected_claims,
+                oidc_issuer=oidc_issuer,
+                jwks_url=jwks_url,
             )
         except JwtScopeError as exc:
             raise _tool_error(exc) from None

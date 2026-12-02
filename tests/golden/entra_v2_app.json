@@ -77,7 +77,7 @@
       "tenant": "8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f"
     },
     "notes": [],
-    "verify_hint": "save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+    "verify_hint": "jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud <your API>"
   },
   "summary": [
     {
@@ -102,7 +102,7 @@
     },
     {
       "label": "Verify with",
-      "text": "save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+      "text": "jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud <your API>"
     }
   ],
   "claim_info": {

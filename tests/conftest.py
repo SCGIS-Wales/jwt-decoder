@@ -2,6 +2,7 @@
 
 import base64
 import json
+from collections.abc import Iterator
 from datetime import UTC, datetime, tzinfo
 from pathlib import Path
 from typing import Any
@@ -12,9 +13,33 @@ from jwtscope.config import Config, load_config
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
 
+from .https_server import Server, serve
+
 NOW = datetime(2026, 12, 2, 13, 0, tzinfo=UTC)
 NOW_EPOCH = 1796216400
 GOLDEN = Path(__file__).parent / "golden"
+PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "HTTP_PROXY",
+    "http_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+)
+
+
+@pytest.fixture
+def direct(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reach local test servers directly, whatever proxy the machine running the tests uses."""
+    for name in PROXY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def server(tmp_path: Path, direct: None) -> Iterator[Server]:
+    """A local HTTPS server with a test CA of its own; see tests/https_server.py."""
+    with serve(tmp_path) as running:
+        yield running
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -65,6 +90,7 @@ def isolated_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr("jwtscope.config.default_config_dir", lambda: tmp_path / "app")
     monkeypatch.delenv("JWTSCOPE_CONFIG", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("JWTSCOPE_CACHE_DIR", str(tmp_path / "cache"))
 
 
 @pytest.fixture

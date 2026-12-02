@@ -6,6 +6,13 @@ from types import ModuleType
 
 import pytest
 
+from jwtscope.config import load_config
+from jwtscope.remote import Fetcher, make_fetcher
+
+from . import idp
+from .conftest import KeyFiles
+from .https_server import Reply, Server
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,7 +32,7 @@ def test_smoke_script_passes_against_the_development_install(
     assert smoke.jwtd_path().exists()
     assert smoke.main([]) == 0
     out = capsys.readouterr().out
-    for name in ("version", "decode", "mcp", "jwe"):
+    for name in ("version", "decode", "profiles", "mcp", "print-config", "jwe"):
         assert f"ok: {name}" in out
     assert out.strip().endswith("smoke: all checks passed")
 
@@ -156,3 +163,55 @@ def test_lock_file_version_matches_the_project_version() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     [entry] = [package for package in lock["package"] if package["name"] == "jwtscope"]
     assert entry["version"] == project["version"]
+
+
+def _entra_like(server: Server, rsa_keys: KeyFiles, issuer: str) -> None:
+    key = {**idp.rsa_public_jwk(rsa_keys.private.public_key()), "kid": "k1", "use": "sig"}
+    keys = Reply(200, json.dumps({"keys": [key]}).encode())
+    document = {"issuer": issuer, "jwks_uri": server.base + "/common/discovery/v2.0/keys"}
+    server.routes["/common/v2.0/.well-known/openid-configuration"] = Reply(
+        200, json.dumps(document).encode()
+    )
+    server.routes["/common/discovery/v2.0/keys"] = keys
+    server.routes["/common/discovery/keys"] = keys
+
+
+def _fetcher(server: Server, tmp_path: Path) -> Fetcher:
+    env = {"SSL_CERT_FILE": str(server.ca_file), "JWTSCOPE_CACHE_DIR": str(tmp_path / "cache")}
+    return make_fetcher(load_config(env={}), env)
+
+
+def test_live_check_passes_on_documents_shaped_like_entra(
+    server: Server, rsa_keys: KeyFiles, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = load_script("live_check")
+    _entra_like(server, rsa_keys, server.base + "/{tenantid}/v2.0")
+    assert live.run(list(live.CHECKS), _fetcher(server, tmp_path), server.base) == 0
+    out = capsys.readouterr().out
+    assert f"ok: entra-v2: 1 key at {server.base}/common/discovery/v2.0/keys" in out
+    assert f"ok: entra-v1: 1 key at {server.base}/common/discovery/keys" in out
+    assert out.strip().endswith("live check: all checks passed")
+
+
+def test_live_check_fails_when_the_common_issuer_changes(
+    server: Server, rsa_keys: KeyFiles, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = load_script("live_check")
+    _entra_like(server, rsa_keys, server.base + "/common/v2.0")
+    assert live.run(["entra-v2"], _fetcher(server, tmp_path), server.base) == 1
+    assert "FAILED: entra-v2: issuer is " in capsys.readouterr().err
+
+
+def test_live_check_fails_on_keys_without_a_kid(
+    server: Server, rsa_keys: KeyFiles, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    live = load_script("live_check")
+    key = idp.rsa_public_jwk(rsa_keys.private.public_key())
+    server.routes["/common/discovery/keys"] = Reply(200, json.dumps({"keys": [key]}).encode())
+    assert live.run(["entra-v1"], _fetcher(server, tmp_path), server.base) == 1
+    assert "has a key without a kid" in capsys.readouterr().err
+
+
+def test_live_check_refuses_unknown_check_names(capsys: pytest.CaptureFixture[str]) -> None:
+    assert load_script("live_check").main(["entra-v3"], env={}) == 2
+    assert "unknown check: entra-v3" in capsys.readouterr().err

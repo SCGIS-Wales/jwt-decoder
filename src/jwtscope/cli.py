@@ -6,6 +6,7 @@
 import contextlib
 import difflib
 import io
+import json
 import os
 import re
 import sys
@@ -130,6 +131,7 @@ Common uses:
   jwtd                 paste a token at a hidden prompt, or pipe one in
   jwtd <token>         decode the token given as an argument
   jwtd -c              decode the token on the clipboard
+  jwtd verify <token> --oidc https://login.example.com --aud api://my-api
   jwtd verify <token> --jwks keys.json --aud api://my-api
   jwtd decrypt <token> --key private.pem
   jwtd encode --key private.pem --sub alice --exp 1h
@@ -185,11 +187,27 @@ cli.add_command(encode)
 )
 @click.option("--host", help="Loopback address for streamable-http.")
 @click.option("--port", type=click.IntRange(1, 65535), help="Port for streamable-http.")
+@click.option(
+    "--print-config",
+    "client",
+    type=click.Choice(("claude", "kiro", "vscode")),
+    help="Print the block that registers this server with an MCP client, then exit.",
+)
 @config_option
 def mcp_command(
-    transport: str | None, host: str | None, port: int | None, config_path: Path | None
+    transport: str | None,
+    host: str | None,
+    port: int | None,
+    client: str | None,
+    config_path: Path | None,
 ) -> None:
     """Run the MCP server exposing decode_jwt and verify_jwt."""
+    if client is not None:
+        from jwtscope.mcp_server import CLIENT_FILES, mcp_client_config
+
+        write_out(json.dumps(mcp_client_config(client), indent=2))
+        click.echo(f"(put this in {CLIENT_FILES[client]})", err=True)
+        return
     cfg = load_cfg(config_path)
     try:
         from jwtscope.mcp_server import run_server

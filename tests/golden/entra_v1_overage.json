@@ -96,7 +96,7 @@
     "notes": [
       "group overage: the groups were replaced by a Microsoft Graph link (see _claim_names)"
     ],
-    "verify_hint": "save https://login.microsoftonline.com/<your tenant id>/discovery/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+    "verify_hint": "jwtd verify --jwks-url https://login.microsoftonline.com/<your tenant id>/discovery/keys --tenant <your tenant id> --aud <your API>"
   },
   "summary": [
     {
@@ -129,7 +129,7 @@
     },
     {
       "label": "Verify with",
-      "text": "save https://login.microsoftonline.com/<your tenant id>/discovery/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+      "text": "jwtd verify --jwks-url https://login.microsoftonline.com/<your tenant id>/discovery/keys --tenant <your tenant id> --aud <your API>"
     }
   ],
   "claim_info": {

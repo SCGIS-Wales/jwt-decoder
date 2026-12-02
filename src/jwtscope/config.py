@@ -11,6 +11,7 @@ from collections.abc import Callable, Mapping
 from importlib import resources
 from pathlib import Path
 from typing import Any, Final, TypedDict, cast
+from urllib.parse import urlsplit
 
 import click
 import yaml
@@ -54,6 +55,15 @@ class OutputConfig(TypedDict):
 class LimitsConfig(TypedDict):
     max_token_bytes: int
     max_key_file_bytes: int
+    max_fetch_bytes: int
+
+
+class FetchConfig(TypedDict):
+    timeout_seconds: int | float
+    retries: int
+    cache_ttl_seconds: int
+    max_stale_seconds: int
+    min_refresh_interval_seconds: int
 
 
 class VerifyConfig(TypedDict):
@@ -82,6 +92,8 @@ class McpConfig(TypedDict):
     host: str
     port: int
     allow_clipboard: bool
+    allow_network: bool
+    allowed_key_urls: list[str]
 
 
 class LoggingConfig(TypedDict):
@@ -95,6 +107,7 @@ class Config(TypedDict):
     verify: VerifyConfig
     jwe: JweConfig
     encode: EncodeConfig
+    fetch: FetchConfig
     mcp: McpConfig
     logging: LoggingConfig
     claims: dict[str, str]
@@ -185,7 +198,7 @@ def _check_output(section: Mapping[str, Any]) -> None:
 
 
 def _check_limits(section: Mapping[str, Any]) -> None:
-    for key in ("max_token_bytes", "max_key_file_bytes"):
+    for key in ("max_token_bytes", "max_key_file_bytes", "max_fetch_bytes"):
         _expect(
             _is_int(section[key]) and section[key] > 0, f"limits.{key} must be a positive integer"
         )
@@ -260,6 +273,46 @@ def _check_encode(section: Mapping[str, Any]) -> None:
     )
 
 
+def _check_fetch(section: Mapping[str, Any]) -> None:
+    timeout = section["timeout_seconds"]
+    _expect(
+        isinstance(timeout, int | float) and not isinstance(timeout, bool) and 0 < timeout <= 300,
+        "fetch.timeout_seconds must be a number of seconds from 0 to 300",
+    )
+    retries = section["retries"]
+    _expect(_is_int(retries) and 0 <= retries <= 10, "fetch.retries must be from 0 to 10")
+    for key in ("cache_ttl_seconds", "max_stale_seconds", "min_refresh_interval_seconds"):
+        _expect(_is_int(section[key]) and section[key] >= 0, f"fetch.{key} must be zero or more")
+
+
+def _is_key_url_prefix(value: str) -> bool:
+    try:
+        parts = urlsplit(value)
+        host, _port = parts.hostname, parts.port  # .port raises ValueError for a bad port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "https"
+        and bool(host)
+        and parts.username is None
+        and not parts.query
+        and not parts.fragment
+    )
+
+
+def _check_key_urls(values: object) -> None:
+    _expect(
+        isinstance(values, list) and all(isinstance(v, str) for v in values),
+        "mcp.allowed_key_urls must be a list of HTTPS URLs",
+    )
+    for value in cast(list[str], values):
+        _expect(
+            _is_key_url_prefix(value),
+            f"mcp.allowed_key_urls entry {value!r} must be an HTTPS URL such as "
+            "https://login.microsoftonline.com/",
+        )
+
+
 def _check_mcp(section: Mapping[str, Any]) -> None:
     _expect(
         section["transport"] in _TRANSPORTS,
@@ -268,9 +321,9 @@ def _check_mcp(section: Mapping[str, Any]) -> None:
     _expect(isinstance(section["host"], str) and bool(section["host"]), "mcp.host must be text")
     port = section["port"]
     _expect(_is_int(port) and 1 <= port <= 65535, "mcp.port must be between 1 and 65535")
-    _expect(
-        isinstance(section["allow_clipboard"], bool), "mcp.allow_clipboard must be true or false"
-    )
+    for key in ("allow_clipboard", "allow_network"):
+        _expect(isinstance(section[key], bool), f"mcp.{key} must be true or false")
+    _check_key_urls(section["allowed_key_urls"])
 
 
 def _check_logging(section: Mapping[str, Any]) -> None:
@@ -321,6 +374,7 @@ _SECTION_CHECKS: Final[dict[str, Callable[[Any], None]]] = {
     "verify": _check_verify,
     "jwe": _check_jwe,
     "encode": _check_encode,
+    "fetch": _check_fetch,
     "mcp": _check_mcp,
     "logging": _check_logging,
     "claims": _check_claims,
