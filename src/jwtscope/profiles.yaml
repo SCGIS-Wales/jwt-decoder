@@ -120,9 +120,11 @@ profiles:
           - {claim: _claim_names, present: true}
           - {claim: hasgroups, equals: true}
     tenant_issuers: ["https://sts.windows.net/{tenant}/"]
+    # Version 1.0 discovery names https://sts.windows.net/<tenant>/ as issuer, which is not
+    # its own address, so --oidc refuses it: fetch the tenant's keys and pin the tenant.
     verify_hint: >-
-      save https://login.microsoftonline.com/<your tenant id>/discovery/keys as keys.json, then
-      jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>
+      jwtd verify --jwks-url https://login.microsoftonline.com/<your tenant id>/discovery/keys
+      --tenant <your tenant id> --aud <your API>
     warn_unpinned_issuer: *shared_keys
 
   - id: entra-v2
@@ -134,8 +136,7 @@ profiles:
     notes: *entra_notes
     tenant_issuers: ["https://login.microsoftonline.com/{tenant}/v2.0"]
     verify_hint: >-
-      save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as keys.json,
-      then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>
+      jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud <your API>
     warn_unpinned_issuer: *shared_keys
 
   - id: entra-national-v2
@@ -150,8 +151,7 @@ profiles:
       - "https://login.microsoftonline.us/{tenant}/v2.0"
       - "https://login.chinacloudapi.cn/{tenant}/v2.0"
     verify_hint: >-
-      save https://<your sign in host>/<your tenant id>/discovery/v2.0/keys as keys.json, then
-      jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>
+      jwtd verify --oidc https://<your sign in host>/<your tenant id>/v2.0 --aud <your API>
     warn_unpinned_issuer: *shared_keys
 
   - id: entra-china-v1
@@ -163,8 +163,8 @@ profiles:
     notes: *entra_notes
     tenant_issuers: ["https://sts.chinacloudapi.cn/{tenant}/"]
     verify_hint: >-
-      save https://login.chinacloudapi.cn/<your tenant id>/discovery/keys as keys.json, then
-      jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>
+      jwtd verify --jwks-url https://login.chinacloudapi.cn/<your tenant id>/discovery/keys
+      --tenant <your tenant id> --aud <your API>
     warn_unpinned_issuer: *shared_keys
 
   - id: entra-external-id
@@ -174,8 +174,8 @@ profiles:
         pattern: 'https://(?P<subdomain>[A-Za-z0-9-]+)\.ciamlogin\.com/(?P<tenant>[0-9A-Fa-f-]{36})/v2\.0'
     issuer_text: Microsoft Entra External ID at {subdomain}.ciamlogin.com, tenant {tenant}
     verify_hint: >-
-      save the keys named by https://<your subdomain>.ciamlogin.com/<your tenant id>/v2.0/.well-known/openid-configuration
-      as keys.json, then jwtd verify --jwks keys.json --iss <your issuer> --aud <your API>
+      jwtd verify --oidc https://<your tenant id>.ciamlogin.com/<your tenant id>/v2.0
+      --aud <your API>
 
   - id: azure-ad-b2c
     name: Azure AD B2C
@@ -188,9 +188,11 @@ profiles:
     issuer_text: Azure AD B2C at {subdomain}.b2clogin.com, tenant {tenant}
     notes:
       - user flow {policy}
+    # The metadata of a user flow names an issuer other than its own address, so --oidc
+    # refuses it: fetch the user flow's keys and pin the issuer.
     verify_hint: >-
-      save the keys of your user flow's metadata document as keys.json, then
-      jwtd verify --jwks keys.json --iss <your issuer> --aud <your application id>
+      jwtd verify --jwks-url https://<your subdomain>.b2clogin.com/<your domain>/<your user flow>/discovery/v2.0/keys
+      --iss <your issuer> --aud <your application id>
 
   - id: adfs-2012r2
     name: AD FS (2012 R2 style)
@@ -224,9 +226,9 @@ profiles:
     audience:
       pattern: 'microsoft:identityserver:(?P<rp>.+)'
       text: 'relying party {rp}'
+    # Discovery names both issuers AD FS uses: issuer and access_token_issuer.
     verify_hint: >-
-      save https://<your AD FS host>/adfs/discovery/keys as keys.json, then
-      jwtd verify --jwks keys.json --iss <your AD FS issuer> --aud <your relying party id>
+      jwtd verify --oidc https://<your AD FS host>/adfs --aud <your relying party id>
 
   - id: okta
     name: Okta
@@ -236,24 +238,31 @@ profiles:
     issuer_text: Okta organisation {org}
     notes:
       - authorization server {server}
+    verify_hint: >-
+      jwtd verify --oidc https://<your Okta domain>/oauth2/<your authorization server>
+      --aud <your API>
 
   - id: auth0
     name: Auth0
     match:
       - {claim: iss, pattern: 'https://(?P<tenant>[A-Za-z0-9-]+)(?:\.[a-z]{2})?\.auth0\.com/'}
     issuer_text: Auth0 tenant {tenant}
+    verify_hint: jwtd verify --oidc https://<your Auth0 domain>/ --aud <your API identifier>
 
   - id: keycloak
     name: Keycloak
     match:
       - {claim: iss, pattern: 'https?://(?P<host>[^/]+)(?:/auth)?/realms/(?P<realm>[^/]+)'}
     issuer_text: Keycloak realm {realm} at {host}
+    verify_hint: >-
+      jwtd verify --oidc https://<your Keycloak host>/realms/<your realm> --aud <your API>
 
   - id: google
     name: Google
     match:
       - {claim: iss, one_of: ["https://accounts.google.com", accounts.google.com]}
     issuer_text: Google
+    verify_hint: jwtd verify --oidc https://accounts.google.com --aud <your client id>
 
   - id: amazon-cognito
     name: Amazon Cognito
@@ -261,6 +270,10 @@ profiles:
       - claim: iss
         pattern: 'https://cognito-idp\.(?P<region>[a-z0-9-]+)\.amazonaws\.com/(?P<pool>[A-Za-z0-9_-]+)'
     issuer_text: Amazon Cognito user pool {pool} ({region})
+    # Cognito access tokens carry client_id and no aud; ID tokens carry aud.
+    verify_hint: >-
+      jwtd verify --oidc https://cognito-idp.<your region>.amazonaws.com/<your user pool id>
+      --require-claim client_id=<your app client id> (for an ID token: --aud <your app client id>)
 
   - id: oauth-jwt-access-token
     name: OAuth 2.0 JWT access token (RFC 9068)

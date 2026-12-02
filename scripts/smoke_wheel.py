@@ -124,6 +124,16 @@ def check_mcp() -> None:
         raise SmokeError(f"the MCP server lacks {', '.join(sorted(missing))}")
 
 
+def check_print_config() -> None:
+    """Print the MCP client configuration a user pastes into VS Code."""
+    result = run_jwtd("mcp", "--print-config", "vscode")
+    if result.returncode != 0:
+        raise SmokeError(f"jwtd mcp --print-config failed (exit {result.returncode})")
+    server = json.loads(result.stdout)["servers"]["jwtscope"]
+    if server["type"] != "stdio" or server["args"][-2:] != ["jwtd", "mcp"]:
+        raise SmokeError(f"unexpected MCP client configuration {server!r}")
+
+
 def _write_ec_key(folder: Path, name: str) -> tuple[Path, Path]:
     """Write a fresh P-256 key pair as PEM files and return (private, public) paths."""
     from cryptography.hazmat.primitives import serialization
@@ -177,6 +187,7 @@ CHECKS: dict[str, Callable[[], None]] = {
     "decode": check_decode,
     "profiles": check_profiles,
     "mcp": check_mcp,
+    "print-config": check_print_config,
     "jwe": check_jwe,
 }
 

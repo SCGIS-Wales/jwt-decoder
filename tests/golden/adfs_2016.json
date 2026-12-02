@@ -76,7 +76,7 @@
       "host": "adfs.contoso.com"
     },
     "notes": [],
-    "verify_hint": "save https://<your AD FS host>/adfs/discovery/keys as keys.json, then jwtd verify --jwks keys.json --iss <your AD FS issuer> --aud <your relying party id>"
+    "verify_hint": "jwtd verify --oidc https://<your AD FS host>/adfs --aud <your relying party id>"
   },
   "summary": [
     {
@@ -105,7 +105,7 @@
     },
     {
       "label": "Verify with",
-      "text": "save https://<your AD FS host>/adfs/discovery/keys as keys.json, then jwtd verify --jwks keys.json --iss <your AD FS issuer> --aud <your relying party id>"
+      "text": "jwtd verify --oidc https://<your AD FS host>/adfs --aud <your relying party id>"
     }
   ],
   "claim_info": {

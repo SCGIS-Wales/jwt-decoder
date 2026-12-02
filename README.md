@@ -14,9 +14,8 @@ Summary
   Client       3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718, client authentication: certificate
   Granted      roles Orders.Read.All, Orders.Write
   Lifetime     1 h, issued 1 min ago, expires in 59 min
-  Verify with  save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as
-               keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your
-               API>
+  Verify with  jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud
+               <your API>
 
 Header
   typ  JWT
@@ -148,17 +147,21 @@ jwtd verify "$TOKEN" --jwks jwks.json --aud api://orders --iss https://login.exa
 # Verify an HMAC token with a secret held in an environment variable or file
 JWT_SECRET=... jwtd verify "$TOKEN" --secret-env JWT_SECRET
 jwtd verify "$TOKEN" --secret-file secret.b64 --secret-encoding base64
-# Microsoft Entra ID: every tenant shares the signing keys, so pin your tenant
-curl -s https://login.microsoftonline.com/$TENANT_ID/discovery/v2.0/keys > keys.json
-jwtd verify "$TOKEN" --jwks keys.json --tenant $TENANT_ID --aud api://orders
-# Require claims: present, equal to text (or one of a list or scope words), or equal as JSON
-jwtd verify "$TOKEN" --jwks keys.json --require-claim tid --require-claim scp=orders.read --require-claim 'acct:=0'
-# AD FS: give both token signing certificates during a rollover
+# Fetch the keys by OpenID Connect discovery, which also pins the issuer (Entra ID v2.0)
+jwtd verify "$TOKEN" --oidc https://login.microsoftonline.com/$TENANT_ID/v2.0 --aud api://orders
+# Fetch a key set from a URL and pin the tenant (Entra ID v1.0 tokens)
+jwtd verify "$TOKEN" --jwks-url https://login.microsoftonline.com/$TENANT_ID/discovery/keys --tenant $TENANT_ID
+# AD FS 2016 or later: discovery names both issuers AD FS uses
+jwtd verify "$TOKEN" --oidc https://adfs.contoso.com/adfs --aud "$RELYING_PARTY_ID"
+# AD FS 2012 R2: give both token signing certificates during a rollover
 jwtd verify "$TOKEN" --key adfs-old.cer --key adfs-new.cer --aud "$RELYING_PARTY_ID"
+# Require claims: present, equal to text (or one of a list or scope words), or equal as JSON
+jwtd verify "$TOKEN" --oidc "$ISSUER" --require-claim tid --require-claim scp=orders.read --require-claim 'acct:=0'
 ```
 
-Give keys with `--key` and `--jwks` (both repeatable, and they combine), or an HMAC secret
-with `--secret-env` or `--secret-file`. The key is chosen by the token's `kid`, then `x5t`,
+Give keys with `--key`, `--jwks` and `--jwks-url` (all repeatable) or `--oidc`, which
+combine, or an HMAC secret with `--secret-env` or `--secret-file`. The key is chosen by the
+token's `kid`, then `x5t`,
 then `x5t#S256`, so an AD FS signing certificate rollover works when both certificates are
 given. Other options: `--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG`
 (repeatable; narrows the allow list), `--aud` and `--iss` (repeatable; one match is enough),
@@ -179,6 +182,37 @@ hint. When an Entra token's signature holds but neither `--tenant` nor `--iss` w
 the report warns that a token from any tenant would have passed. A Microsoft Graph token
 cannot be verified outside Graph, because its signature covers a hash of the `nonce`
 header: the report says that such a failure is expected.
+
+### Keys from the issuer
+
+`--oidc ISSUER_URL` reads `ISSUER_URL/.well-known/openid-configuration` (the full discovery
+URL works too), checks that the document names exactly that issuer, as OpenID Connect
+Discovery requires, and verifies with the keys at its `jwks_uri`. The token's `iss` must then
+be that issuer, or the `access_token_issuer` an AD FS document also names. The Entra ID
+`common`, `organizations` and `consumers` documents name no single issuer, so add `--tenant`
+or `--iss` with them. Where a document names an issuer other than its own address (Entra ID
+v1.0, Azure AD B2C user flows), `--oidc` refuses it and the message gives its `jwks_uri` for
+`--jwks-url`; pin the issuer with `--iss` or `--tenant` then. Each profile's "Verify with"
+row shows the right command, with placeholders for your own values.
+
+* **Transport:** HTTPS only, also for redirects (at most three). Certificates are checked
+  against the operating system's trust store, which is where corporate TLS inspection
+  installs its root; `SSL_CERT_FILE` names a CA bundle to use instead. `HTTPS_PROXY` and
+  `NO_PROXY` are honoured. Connection errors, timeouts, HTTP 429 and 5xx are retried with
+  backoff, after `Retry-After` when the server sends one. Responses above
+  `limits.max_fetch_bytes` are refused.
+* **Cache:** only the public keys and the discovery `issuer`, `jwks_uri` and
+  `access_token_issuer` are stored, in files only you can read: `~/.cache/jwtscope` (or
+  `$XDG_CACHE_HOME/jwtscope`) on Linux, `~/Library/Caches/jwtscope` on macOS and
+  `%LOCALAPPDATA%\jwtscope\Cache` on Windows; `JWTSCOPE_CACHE_DIR` overrides it. A copy is
+  reused for an hour, or less when the server's `Cache-Control` says so. A token whose `kid`
+  is not in the cached keys fetches them again, at most once a minute, so key rotation needs
+  no action. When the issuer cannot be reached, keys up to a day old are used with a
+  warning.
+* **Safety:** the URL always comes from you, never from the token. A key set holding
+  private or symmetric key material is refused whole. Fetch problems exit with status 4 and
+  say what failed, for example `cannot fetch https://idp.example/keys: HTTP 503 Service
+  Unavailable (tried 4 times)`.
 
 ## Decrypt a token
 
@@ -253,15 +287,30 @@ available through MCP.
 * **Kiro CLI:** put the block in `.kiro/settings/mcp.json` in the workspace, or in
   `~/.kiro/settings/mcp.json` for every workspace. See the
   [Kiro CLI MCP configuration documentation](https://kiro.dev/docs/cli/mcp/configuration/).
+* **VS Code:** put the output of `jwtd mcp --print-config vscode` in `.vscode/mcp.json` in
+  the workspace.
 
-Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem,
-audience, issuer, leeway_seconds, tenant, required_claims, expected_claims)` and, when
+`jwtd mcp --print-config claude|kiro|vscode` prints the block for that client and says where
+it goes.
+
+Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem |
+oidc_issuer | jwks_url, audience, issuer, leeway_seconds, tenant, required_claims,
+expected_claims)` and, when
 `mcp.allow_clipboard` is `true`,
 `decode_jwt_from_clipboard()`. All are read only and return the same report as `jwtd --json`.
 `verify_jwt` takes public keys only: a private key is refused, and symmetric (`oct`) members
 of a JWKS are skipped with a warning.
 A failed verification is not a tool error: `verify_jwt` returns the report with
 `signature.verified` false and the reason, so the agent can still explain the token.
+`oidc_issuer` and `jwks_url` fetch keys only when `mcp.allow_network` is `true` and the URL
+is under an entry of `mcp.allowed_key_urls` (redirects and the `jwks_uri` of a discovery
+document included), so an agent cannot make the server fetch arbitrary URLs:
+
+```yaml
+mcp:
+  allow_network: true
+  allowed_key_urls: [https://login.microsoftonline.com/]
+```
 
 > **Warning:** an access token is a credential. Passing one to `decode_jwt` or `verify_jwt`
 > shares it with the AI client and its provider. Use the command line, or enable
@@ -289,6 +338,7 @@ output:
 limits:
   max_token_bytes: 65536
   max_key_file_bytes: 1048576
+  max_fetch_bytes: 1048576  # largest discovery document or key set accepted
 time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
   leeway_seconds: 0
@@ -310,11 +360,19 @@ encode:
   default_lifetime_seconds: 3600
   default_key_algorithm: RSA-OAEP-256
   default_content_algorithm: A256GCM
+fetch:                    # keys from --oidc and --jwks-url, over HTTPS only
+  timeout_seconds: 10
+  retries: 3              # on connection errors, HTTP 429 and 5xx, with backoff
+  cache_ttl_seconds: 3600 # or the server's Cache-Control max-age, when shorter
+  max_stale_seconds: 86400  # use cached keys this old, with a warning, when the issuer is down
+  min_refresh_interval_seconds: 60  # an unknown kid refreshes the keys at most this often
 mcp:
   transport: stdio        # stdio | streamable-http
   host: 127.0.0.1
   port: 8765
   allow_clipboard: false
+  allow_network: false    # let verify_jwt fetch keys (oidc_issuer, jwks_url)
+  allowed_key_urls: []    # URL prefixes it may fetch from, for example https://login.microsoftonline.com/
 logging:
   level: WARNING
 claims: {}                # extra claim labels, for example dept: Department
@@ -332,7 +390,7 @@ profiles: []              # extra issuer profiles, tried before the packaged one
 | 1 | Input is not a decodable token, or a `--get` value is missing |
 | 2 | Usage error |
 | 3 | Verification or decryption failed |
-| 4 | Key, configuration or input source error |
+| 4 | Key, configuration or input source error, or keys could not be fetched |
 | 5 | Token expired or not yet valid (`--require-active`) |
 | 70 | Internal error; run again with `--debug` for details |
 | 130 | Interrupted |

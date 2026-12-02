@@ -3,6 +3,7 @@
 import codecs
 import io
 import json
+import re
 import textwrap
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
@@ -33,6 +34,8 @@ _TIME_LABELS: Final = {"exp": "Expires", "nbf": "Not before"}
 _MIN_VALUE_WIDTH: Final = 20
 _MAX_ALIGNED_VALUE: Final = 48
 _MAX_KEY_WIDTH: Final = 24
+_PLACEHOLDER: Final = re.compile(r"<[^<>\s][^<>]{0,62}>")  # <your tenant id>, bounded
+_GLUE: Final = "\x1f"  # joins a placeholder's words while wrapping; escaped text never has it
 _MIN_TEXT: Final = 8
 _ESCAPED: Final = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
 
@@ -94,15 +97,20 @@ def _plain(value: Any) -> str:
 
 
 def _fill(text: str, width: int, first: str = "", rest: str = "") -> list[str]:
-    """Wrap ``text`` behind ``first`` and then ``rest``, breaking long words, losing nothing."""
+    """Wrap ``text`` behind ``first`` and then ``rest``, breaking long words, losing nothing.
+    A placeholder such as ``<your tenant id>`` stays on one line when it fits."""
+    glued = _GLUE not in text and _PLACEHOLDER.search(text) is not None
+    source = _PLACEHOLDER.sub(lambda m: m.group().replace(" ", _GLUE), text) if glued else text
     lines = textwrap.wrap(
-        text,
+        source,
         width=max(width, 1),
         initial_indent=first,
         subsequent_indent=rest,
         break_long_words=True,
         break_on_hyphens=False,
     )
+    if glued:
+        lines = [line.replace(_GLUE, " ") for line in lines]
     return lines or [first.rstrip()]
 
 

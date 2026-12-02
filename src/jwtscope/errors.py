@@ -44,6 +44,10 @@ class KeyMaterialError(JwtScopeError):
     """A key, secret or key set could not be loaded or used."""
 
 
+class FetchError(JwtScopeError):
+    """A discovery document or key set could not be fetched, or is not what it should be."""
+
+
 class ConfigError(JwtScopeError):
     """The configuration is missing, malformed or invalid."""
 

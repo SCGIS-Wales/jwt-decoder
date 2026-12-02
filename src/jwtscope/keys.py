@@ -9,7 +9,6 @@ warning, and loading fails only when nothing usable remains.
 import base64
 import binascii
 import hashlib
-import json
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -17,6 +16,7 @@ from typing import Any, Final, Literal, TypedDict
 
 from jwtscope.errors import KeyMaterialError, VerificationError
 from jwtscope.inputs import read_file_bounded
+from jwtscope.tokens import loads_json
 
 INSTALL_HINT: Final = 'install the crypto extra: pip install "jwtscope[crypto]"'
 
@@ -347,9 +347,17 @@ def parse_key_text(text: str, source: str, purpose: Purpose, *, allow_oct: bool 
     """Parse a JWKS document or a single JWK, skipping members that cannot serve ``purpose``."""
     require_crypto()
     try:
-        document = json.loads(text)
-    except ValueError:
+        document = loads_json(text)
+    except ValueError:  # bad JSON, a number JSON cannot hold, or nesting too deep
         raise KeyMaterialError(f"{source} is not valid JSON") from None
+    return parse_key_document(document, source, purpose, allow_oct=allow_oct)
+
+
+def parse_key_document(
+    document: Any, source: str, purpose: Purpose, *, allow_oct: bool = True
+) -> KeySet:
+    """Read the keys of a parsed JWKS or single JWK that can serve ``purpose``."""
+    require_crypto()
     if isinstance(document, dict) and "keys" in document:
         members = document["keys"]
         if not isinstance(members, list):
@@ -595,17 +603,28 @@ def _conflicts(entry: KeyEntry, kid: str | None, x5t: str | None, s256: str | No
 
 
 def describe_ids(entry: KeyEntry) -> str:
-    """Name a key by its identifiers, falling back to where it came from."""
+    """Name a key by its identifiers, falling back to where it came from. An ``x5t`` equal
+    to the ``kid``, as Microsoft Entra ID publishes them, is not repeated."""
     ids = [
         f"{name} {value}"
         for name, value in (
             ("kid", entry["kid"]),
-            ("x5t", entry["x5t"]),
+            ("x5t", entry["x5t"] if entry["x5t"] != entry["kid"] else None),
             ("x5t#S256", entry["x5t_s256"]),
         )
         if value is not None
     ]
     return ", ".join(ids[:2]) if ids else f"no identifier ({entry['source']})"
+
+
+MAX_LISTED_KEYS: Final = 5  # keys named in a "no key matches" message before "and N more"
+
+
+def describe_key_list(keys: Sequence[KeyEntry]) -> str:
+    """Name up to ``MAX_LISTED_KEYS`` keys, then say how many more there are."""
+    named = "; ".join(describe_ids(k) for k in keys[:MAX_LISTED_KEYS])
+    more = len(keys) - MAX_LISTED_KEYS
+    return f"{named}; and {more} more" if more > 0 else named
 
 
 def select_keys(keys: Sequence[KeyEntry], header: Mapping[str, Any]) -> list[KeyEntry]:
@@ -636,7 +655,7 @@ def select_keys(keys: Sequence[KeyEntry], header: Mapping[str, Any]) -> list[Key
         for name, value in (("kid", kid), ("x5t", x5t), ("x5t#S256", s256))
         if value is not None
     )
-    available = "; ".join(describe_ids(k) for k in keys)
+    available = describe_key_list(keys)
     raise VerificationError(f"no loaded key matches the token's {wanted}; loaded: {available}")
 
 

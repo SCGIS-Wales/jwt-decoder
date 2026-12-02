@@ -7,6 +7,7 @@ output:
 limits:
   max_token_bytes: 65536
   max_key_file_bytes: 1048576
+  max_fetch_bytes: 1048576  # largest discovery document or key set accepted
 time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
   leeway_seconds: 0
@@ -28,11 +29,19 @@ encode:
   default_lifetime_seconds: 3600
   default_key_algorithm: RSA-OAEP-256
   default_content_algorithm: A256GCM
+fetch:                    # keys from --oidc and --jwks-url, over HTTPS only
+  timeout_seconds: 10
+  retries: 3              # on connection errors, HTTP 429 and 5xx, with backoff
+  cache_ttl_seconds: 3600 # or the server's Cache-Control max-age, when shorter
+  max_stale_seconds: 86400  # use cached keys this old, with a warning, when the issuer is down
+  min_refresh_interval_seconds: 60  # an unknown kid refreshes the keys at most this often
 mcp:
   transport: stdio        # stdio | streamable-http
   host: 127.0.0.1
   port: 8765
   allow_clipboard: false
+  allow_network: false    # let verify_jwt fetch keys (oidc_issuer, jwks_url)
+  allowed_key_urls: []    # URL prefixes it may fetch from, for example https://login.microsoftonline.com/
 logging:
   level: WARNING
 claims: {}                # extra claim labels, for example dept: Department

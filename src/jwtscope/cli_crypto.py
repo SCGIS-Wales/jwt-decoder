@@ -103,6 +103,19 @@ def _requirements(_ctx: click.Context, _param: click.Parameter, values: Sequence
     return tuple(values)
 
 
+def _https_url(_ctx: click.Context, _param: click.Parameter, value: str | None) -> Any:
+    from jwtscope.fetch import check_url
+
+    try:
+        return None if value is None else check_url(value.strip())
+    except ValueError as exc:
+        raise click.BadParameter(str(exc)) from None
+
+
+def _https_urls(ctx: click.Context, param: click.Parameter, values: Sequence[str]) -> Any:
+    return tuple(_https_url(ctx, param, value) for value in values)
+
+
 def _one_secret(secret_env: str | None, secret_file: Path | None) -> None:
     if secret_env is not None and secret_file is not None:
         raise click.UsageError("use --secret-env or --secret-file, not both")
@@ -115,14 +128,18 @@ def verification_keys(
     secret_env: str | None,
     secret_file: Path | None,
     secret_encoding: str,
+    remote: bool = False,
 ) -> KeySet:
-    """Load every public key, certificate, key set and HMAC secret given for verification."""
+    """Load every public key, certificate, key set and HMAC secret given for verification.
+
+    ``remote`` says that keys will also be fetched (``--oidc``, ``--jwks-url``)."""
     from jwtscope import keys
 
     _one_secret(secret_env, secret_file)
-    if not paths and secret_env is None and secret_file is None:
+    if not paths and secret_env is None and secret_file is None and not remote:
         raise click.UsageError(
-            "supply a key to verify with: --key, --jwks, --secret-env or --secret-file"
+            "supply a key to verify with: --key, --jwks, --jwks-url, --oidc, --secret-env "
+            "or --secret-file"
         )
     keys.require_crypto()
     max_key = cfg["limits"]["max_key_file_bytes"]
@@ -212,6 +229,32 @@ def open_encrypted(
     return report, inner
 
 
+def remote_keys(
+    cfg: Config, oidc_issuer: str | None, jwks_urls: Sequence[str], *, kid: object
+) -> tuple[KeySet, list[str]]:
+    """Fetch the keys named by ``--oidc`` and ``--jwks-url``, and return them with the
+    issuers that discovery vouches for."""
+    if oidc_issuer is None and not jwks_urls:
+        return KeySet(keys=[], warnings=[]), []
+    from jwtscope import remote
+
+    fetcher = remote.make_fetcher(cfg, os.environ)
+    urls = list(jwks_urls)
+    issuers: list[str] = []
+    warnings: list[str] = []
+    if oidc_issuer is not None:
+        discovery, notes = remote.discover(oidc_issuer, fetcher)
+        urls.insert(0, discovery["jwks_uri"])
+        issuers = remote.pinned_issuers(discovery)
+        warnings.extend(notes)
+    found: list[KeyEntry] = []
+    for url in dict.fromkeys(urls):
+        key_set = remote.load_remote_keys(url, fetcher, kid=kid if isinstance(kid, str) else None)
+        found.extend(key_set["keys"])
+        warnings.extend(key_set["warnings"])
+    return KeySet(keys=found, warnings=warnings), issuers
+
+
 def _fail(detail: str) -> int:
     click.echo(redact(f"Error: verification failed: {detail}"), err=True)
     return EXIT_VERIFY_FAILED
@@ -229,6 +272,22 @@ def _fail(detail: str) -> int:
     "for example with both certificates during a key rollover.",
 )
 @click.option("--jwks", "jwks_files", multiple=True, type=FILE, metavar="FILE", help="JWKS file.")
+@click.option(
+    "--oidc",
+    "oidc_issuer",
+    metavar="ISSUER_URL",
+    callback=_https_url,
+    help="Fetch the keys through OpenID Connect discovery, for example "
+    "https://login.microsoftonline.com/<tenant id>/v2.0, and accept the issuer it names.",
+)
+@click.option(
+    "--jwks-url",
+    "jwks_urls",
+    multiple=True,
+    metavar="URL",
+    callback=_https_urls,
+    help="Fetch a JWKS from this HTTPS URL (repeatable).",
+)
 @secret_options("an HMAC secret")
 @click.option(
     "--alg",
@@ -282,6 +341,8 @@ def verify(
     choices: OutputChoices,
     key_files: tuple[Path, ...],
     jwks_files: tuple[Path, ...],
+    oidc_issuer: str | None,
+    jwks_urls: tuple[str, ...],
     secret_env: str | None,
     secret_file: Path | None,
     secret_encoding: str,
@@ -297,9 +358,10 @@ def verify(
 ) -> int:
     """Verify a token's signature and claims.
 
-    Give the keys with --key or --jwks (repeatable), or an HMAC secret with
-    --secret-env or --secret-file. The algorithm must suit the key type: the token
-    cannot choose it. An encrypted token is decrypted first with --decrypt-key or
+    Give the keys with --key or --jwks (repeatable), fetch them with --oidc or
+    --jwks-url, or give an HMAC secret with --secret-env or --secret-file. Fetched
+    keys are cached. The algorithm must suit the key type: the token cannot choose
+    it. An encrypted token is decrypted first with --decrypt-key or
     --decrypt-password-env, then its inner signature is verified. Exit status 3
     means verification failed; the report shows why. For Microsoft Entra ID, pin the
     tenant with --tenant (or the issuer with --iss): every tenant shares the same keys.
@@ -317,6 +379,7 @@ def verify(
         secret_env=secret_env,
         secret_file=secret_file,
         secret_encoding=secret_encoding,
+        remote=oidc_issuer is not None or bool(jwks_urls),
     )
     decrypting = (
         decryption_keys(cfg, decrypt_key_files, password_env=decrypt_password_env)
@@ -324,48 +387,49 @@ def verify(
         else None
     )
     profiles = load_knowledge(cfg)["profiles"]
-    options = verifier.options_from_config(
-        cfg,
-        algorithms=wanted,
-        audiences=audiences,
-        issuers=[*issuers, *verifier.tenant_issuers(tenants, profiles)],
-        leeway_seconds=leeway,
-        ignore_exp=ignore_exp,
-        required_claims=verifier.claim_requirements(cfg, required),
-    )
+    accepted = [*issuers, *verifier.tenant_issuers(tenants, profiles)]
+    requirements = verifier.claim_requirements(cfg, required)
     now = datetime.now(UTC)
     decoded = cli_common.decode_input(token, clipboard=clipboard, cfg=cfg, tz_name=tz_name, now=now)
-    max_bytes = cfg["limits"]["max_token_bytes"]
     notes = list(verifying["warnings"])
+    signed: str | None
     if decoded["parsed"]["kind"] == "jwe":
         if decrypting is None:
             raise VerificationError(ENCRYPTED_HINT)
         notes.extend(decrypting["warnings"])
-        report, inner = open_encrypted(decoded, cfg, decrypting["keys"], now)
-        result = (
-            verifier.failed_result(UNSIGNED_REASON)
-            if inner is None
-            else verifier.verify_token(
-                inner,
-                verifying["keys"],
-                options,
-                now,
-                header=report["inner"]["header"] if report["inner"] else {},
-                max_bytes=max_bytes,
-            )
-        )
+        report, signed = open_encrypted(decoded, cfg, decrypting["keys"], now)
+        header = report["inner"]["header"] if report["inner"] else {}
     else:
         if decrypting is not None:
             notes.append(NOT_ENCRYPTED_NOTE)
-        report = decoded["report"]
-        result = verifier.verify_token(
-            decoded["token"],
-            verifying["keys"],
+        report, signed, header = decoded["report"], decoded["token"], decoded["parsed"]["header"]
+    fetched, vouched = (
+        remote_keys(cfg, oidc_issuer, jwks_urls, kid=header.get("kid"))
+        if signed is not None
+        else (KeySet(keys=[], warnings=[]), [])
+    )
+    notes.extend(fetched["warnings"])
+    options = verifier.options_from_config(
+        cfg,
+        algorithms=wanted,
+        audiences=audiences,
+        issuers=[*accepted, *vouched],
+        leeway_seconds=leeway,
+        ignore_exp=ignore_exp,
+        required_claims=requirements,
+    )
+    result = (
+        verifier.failed_result(UNSIGNED_REASON)
+        if signed is None
+        else verifier.verify_token(
+            signed,
+            [*verifying["keys"], *fetched["keys"]],
             options,
             now,
-            header=decoded["parsed"]["header"],
-            max_bytes=max_bytes,
+            header=header,
+            max_bytes=cfg["limits"]["max_token_bytes"],
         )
+    )
     report = apply_verification(report, result)
     report = add_warnings(report, [*notes, *verification_notes(report, decoded["knowledge"])])
     if not result["verified"]:

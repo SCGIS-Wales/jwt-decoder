@@ -1,9 +1,10 @@
 import json
+import re
 
 import pytest
 
 from jwtscope.config import Config, load_config
-from jwtscope.render import escape_control, render_json, render_text, use_colour
+from jwtscope.render import _fill, escape_control, render_json, render_text, use_colour
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
 
@@ -231,7 +232,7 @@ def test_iso_time_claims_are_dated_with_a_note(cfg: Config) -> None:
 def test_summary_can_be_left_out(cfg: Config) -> None:
     report = build(cfg, {"iss": "https://accounts.google.com", "exp": NOW_EPOCH + 60})
     assert "Summary" in render_text(report, colour=False, width=100)
-    assert "  Issuer    Google" in render_text(report, colour=False, width=100)
+    assert re.search(r"^  Issuer +Google$", render_text(report, colour=False, width=100), re.M)
     assert "  Token  " not in render_text(report, colour=False, width=100)
     assert "Summary" not in render_text(report, colour=False, width=100, show_summary=False)
 
@@ -295,3 +296,17 @@ def test_render_never_fails_truncates_or_leaks_controls(
         shown = _squeezed(escape_control(leaf))
         as_json = _squeezed(escape_control(json.dumps(leaf, ensure_ascii=False)[1:-1]))
         assert shown in flat or as_json in flat, f"{leaf!r} is missing"
+
+
+def test_wrapping_keeps_placeholders_whole() -> None:
+    text = "jwtd verify --oidc https://login.example/<your tenant id>/v2.0 --aud <your API>"
+    lines = _fill(text, 50)
+    assert " ".join(lines) == text
+    assert not any(line.endswith(("<your", "<your tenant")) for line in lines)
+    assert any("https://login.example/<your tenant id>/v2.0" in line for line in lines)
+    assert lines[-1] == "<your API>"
+
+
+def test_wrapping_leaves_text_with_the_glue_character_alone() -> None:
+    text = "a\x1fb <c d>"
+    assert " ".join(_fill(text, 80)) == text

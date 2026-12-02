@@ -355,6 +355,17 @@ def test_descriptions_carry_no_key_material(rsa_private: Any) -> None:
     assert keys.describe_ids(_entry(x5t="T", s256="S")) == "x5t T, x5t#S256 S"
 
 
+def test_an_x5t_equal_to_the_kid_is_named_once() -> None:
+    assert keys.describe_ids(_entry(kid="K", x5t="K")) == "kid K"
+    assert keys.describe_ids(_entry(kid="K", x5t="T")) == "kid K, x5t T"
+
+
+def test_long_key_lists_are_shortened() -> None:
+    entries = [_entry(kid=f"k{i}") for i in range(7)]
+    assert keys.describe_key_list(entries) == "kid k0; kid k1; kid k2; kid k3; kid k4; and 2 more"
+    assert keys.describe_key_list(entries[:5]) == "kid k0; kid k1; kid k2; kid k3; kid k4"
+
+
 @pytest.mark.parametrize(
     ("encoding", "stored", "expected"),
     [

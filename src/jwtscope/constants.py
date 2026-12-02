@@ -16,6 +16,7 @@ EXIT_BROKEN_PIPE: Final = 141
 
 ENV_CONFIG_PATH: Final = "JWTSCOPE_CONFIG"
 ENV_DEBUG: Final = "JWTSCOPE_DEBUG"
+ENV_CACHE_DIR: Final = "JWTSCOPE_CACHE_DIR"
 DEBUG_FLAG: Final = "--debug"
 ISSUES_URL: Final = "https://github.com/SCGIS-Wales/jwt-decoder/issues"
 

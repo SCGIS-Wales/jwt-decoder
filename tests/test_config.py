@@ -121,6 +121,27 @@ def test_algorithm_glossary_covers_jws_and_jwe() -> None:
         "verify:\n  allowed_algorithms: RS256\n",
         "jwe:\n  allowed_key_algorithms: RSA-OAEP\n",
         "verify:\n  required_claims: tid\n",
+        "limits:\n  max_fetch_bytes: 0\n",
+        "fetch:\n  timeout_seconds: 0\n",
+        "fetch:\n  timeout_seconds: 301\n",
+        "fetch:\n  timeout_seconds: true\n",
+        "fetch:\n  timeout_seconds: soon\n",
+        "fetch:\n  retries: 11\n",
+        "fetch:\n  retries: -1\n",
+        "fetch:\n  cache_ttl_seconds: -1\n",
+        "fetch:\n  max_stale_seconds: 1.5\n",
+        "fetch:\n  min_refresh_interval_seconds: yes\n",
+        "fetch:\n  retry: 2\n",
+        "mcp:\n  allow_network: 1\n",
+        "mcp:\n  allowed_key_urls: https://login.microsoftonline.com/\n",
+        "mcp:\n  allowed_key_urls: [5]\n",
+        "mcp:\n  allowed_key_urls: ['http://idp.example/']\n",
+        "mcp:\n  allowed_key_urls: ['https://[::1']\n",
+        "mcp:\n  allowed_key_urls: ['https://idp.example:99999/']\n",
+        "mcp:\n  allowed_key_urls: ['https://idp.example/?tenant=a']\n",
+        "mcp:\n  allowed_key_urls: ['https://idp.example/#keys']\n",
+        "mcp:\n  allowed_key_urls: ['https://user@idp.example/']\n",
+        "mcp:\n  allowed_key_urls: ['idp.example/keys']\n",
         "- a\n- b\n",
         "!!python/object:os.system {}\n",
         "output: [\n",
@@ -156,4 +177,31 @@ def test_file_that_cannot_be_read_is_reported(
 
     monkeypatch.setattr(Path, "read_text", refuse)
     with pytest.raises(ConfigError, match=r"cannot read configuration file .*: Permission denied"):
+        load_config(path, env={})
+
+
+def test_fetch_and_network_settings_load(tmp_path: Path) -> None:
+    text = (
+        "fetch:\n  timeout_seconds: 2.5\n  retries: 0\n  cache_ttl_seconds: 0\n"
+        "mcp:\n  allow_network: true\n"
+        "  allowed_key_urls: ['https://login.microsoftonline.com/', 'https://idp.example:8443/a']\n"
+    )
+    cfg = load_config(write(tmp_path, text), env={})
+    assert cfg["fetch"]["timeout_seconds"] == 2.5
+    assert cfg["fetch"]["retries"] == 0
+    assert cfg["fetch"]["max_stale_seconds"] == 86400
+    assert cfg["mcp"]["allow_network"] is True
+    assert cfg["mcp"]["allowed_key_urls"][1] == "https://idp.example:8443/a"
+
+
+def test_network_is_off_for_mcp_by_default() -> None:
+    cfg = load_config(env={})
+    assert cfg["mcp"]["allow_network"] is False
+    assert cfg["mcp"]["allowed_key_urls"] == []
+    assert cfg["limits"]["max_fetch_bytes"] == 1048576
+
+
+def test_bad_key_url_prefix_is_named(tmp_path: Path) -> None:
+    path = write(tmp_path, "mcp:\n  allowed_key_urls: ['https://[::1']\n")
+    with pytest.raises(ConfigError, match=re.escape("mcp.allowed_key_urls entry 'https://[::1'")):
         load_config(path, env={})
