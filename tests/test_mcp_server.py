@@ -8,7 +8,7 @@ from mcp import Client, StdioServerParameters
 from jwtscope.cli import main
 from jwtscope.config import Config
 from jwtscope.constants import EXIT_INPUT_ERROR, EXIT_USAGE
-from jwtscope.mcp_server import build_server, is_loopback, run_server
+from jwtscope.mcp_server import build_server, loopback_host, run_server, transport_security_for
 
 from .conftest import FUTURE, KeyFiles, make_token, sign
 
@@ -88,11 +88,18 @@ async def test_verify_tool_with_jwks_and_failures(
         bad = await client.call_tool(
             "verify_jwt", {"token": good, "jwks_json": jwks, "audience": "y"}
         )
-        assert bad.is_error is True
-        assert "audience mismatch" in bad.content[0].text
+        assert bad.is_error is False
+        signature = bad.structured_content["signature"]
+        assert signature["verified"] is False and signature["state"] == "failed"
+        assert signature["detail"] == "audience mismatch"
+        assert signature["checks"]["signature"] == "ok"
+        assert signature["checks"]["aud"] == "failed: audience mismatch"
+        assert bad.structured_content["claims"]["aud"] == "x"
         wrong = sign({"exp": FUTURE}, other_rsa_keys.private, "RS256", kid="k3")
         result = await client.call_tool("verify_jwt", {"token": wrong, "jwks_json": jwks})
-        assert result.is_error is True
+        assert result.is_error is False
+        assert result.structured_content["signature"]["state"] == "failed"
+        assert "not permitted" in result.structured_content["signature"]["checks"]["signature"]
         negative = await client.call_tool(
             "verify_jwt", {"token": good, "jwks_json": jwks, "leeway_seconds": -1}
         )
@@ -114,7 +121,7 @@ async def test_verify_tool_refuses_symmetric_jwks(cfg: Config, token: str) -> No
 async def test_clipboard_tool_exists_only_when_enabled(
     cfg: Config, token: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("jwtscope.mcp_server.read_clipboard", lambda platform: token)
+    monkeypatch.setattr("jwtscope.mcp_server.read_clipboard", lambda platform, limit: token)
     async with Client(build_server(enabled(cfg))) as client:
         assert "decode_jwt_from_clipboard" in [t.name for t in (await client.list_tools()).tools]
         result = await client.call_tool("decode_jwt_from_clipboard", {})
@@ -126,7 +133,7 @@ async def test_clipboard_tool_hides_plain_text(
     cfg: Config, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
-        "jwtscope.mcp_server.read_clipboard", lambda platform: "my secret shopping list"
+        "jwtscope.mcp_server.read_clipboard", lambda platform, limit: "my secret shopping list"
     )
     async with Client(build_server(enabled(cfg))) as client:
         result = await client.call_tool("decode_jwt_from_clipboard", {})
@@ -141,7 +148,7 @@ async def test_clipboard_tool_reports_missing_clipboard(
 ) -> None:
     from jwtscope.errors import TokenInputError
 
-    def missing(platform: str) -> str:
+    def missing(platform: str, limit: int) -> str:
         raise TokenInputError("no clipboard command is available")
 
     monkeypatch.setattr("jwtscope.mcp_server.read_clipboard", missing)
@@ -168,19 +175,82 @@ async def test_stdio_server_starts_from_the_console_script(token: str, tmp_path:
 
 
 @pytest.mark.parametrize(
-    ("host", "expected"),
+    ("host", "canonical"),
     [
-        ("127.0.0.1", True),
-        ("::1", True),
-        ("[::1]", True),
-        ("localhost", True),
-        ("0.0.0.0", False),
-        ("192.168.1.10", False),
-        ("example.com", False),
+        ("127.0.0.1", "127.0.0.1"),
+        (" 127.0.0.2 ", "127.0.0.2"),
+        ("::1", "::1"),
+        ("[::1]", "::1"),
+        ("::ffff:127.0.0.1", "127.0.0.1"),
+        ("LOCALHOST", "localhost"),
+        ("localhost.localdomain", "localhost"),
     ],
 )
-def test_is_loopback(host: str, expected: bool) -> None:
-    assert is_loopback(host) is expected
+def test_loopback_host_is_canonical(host: str, canonical: str) -> None:
+    assert loopback_host(host) == canonical
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.10", "example.com", "127.evil"])
+def test_loopback_host_refuses_other_hosts(host: str) -> None:
+    import click
+
+    with pytest.raises(click.UsageError, match="only loopback"):
+        loopback_host(host)
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("127.0.0.2", ["127.0.0.2:8765", "localhost:8765"]),
+        ("::1", ["[::1]:8765", "localhost:8765"]),
+        ("localhost", ["localhost:8765"]),
+    ],
+)
+def test_transport_security_lists_exact_names(host: str, allowed: list[str]) -> None:
+    settings = transport_security_for(host, 8765)
+    assert settings.enable_dns_rebinding_protection is True
+    assert settings.allowed_hosts == allowed
+    assert settings.allowed_origins == [f"http://{name}" for name in allowed]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"host": "127.0.0.2:8765"}, None),
+        ({"host": "localhost:8765", "origin": "http://localhost:8765"}, None),
+        ({"host": "evil.example:8765"}, 421),
+        ({"host": "127.0.0.2:9999"}, 421),
+        ({"host": "127.0.0.2:8765", "origin": "http://evil.example"}, 403),
+    ],
+)
+async def test_foreign_host_or_origin_is_rejected(
+    headers: dict[str, str], status: int | None
+) -> None:
+    from mcp.server.transport_security import TransportSecurityMiddleware
+    from starlette.requests import Request
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/mcp",
+        "headers": [(k.encode(), v.encode()) for k, v in headers.items()],
+    }
+    middleware = TransportSecurityMiddleware(transport_security_for("127.0.0.2", 8765))
+    response = await middleware.validate_request(Request(scope))
+    assert (response.status_code if response else None) == status
+
+
+def test_http_runner_passes_explicit_rebinding_protection(
+    cfg: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr("mcp.server.MCPServer.run", lambda self, **kwargs: calls.append(kwargs))
+    run_server(cfg, "streamable-http", "[::1]", 9000)
+    [call] = calls
+    assert call["host"] == "::1" and call["port"] == 9000
+    security = call["transport_security"]
+    assert security.allowed_hosts == ["[::1]:9000", "localhost:9000"]  # type: ignore[attr-defined]
 
 
 def test_http_transport_refuses_non_loopback_hosts() -> None:

@@ -15,6 +15,7 @@ _OFFSET: Final = re.compile(r"^([+-])(\d{2}):(\d{2})$")
 _UNITS: Final = (("d", 86400), ("h", 3600), ("min", 60), ("s", 1))
 
 State = Literal["active", "expired", "not_yet_valid", "no_expiry", "unknown"]
+SignatureState = Literal["not_checked", "verified", "failed"]
 
 
 class TimeInfo(TypedDict):
@@ -30,6 +31,15 @@ class TokenStatus(TypedDict):
 
 class SignatureInfo(TypedDict):
     present: bool
+    state: SignatureState
+    verified: bool
+    detail: str
+    checks: dict[str, str]
+
+
+class VerifyResult(TypedDict):
+    """The outcome of a verification: ``detail`` names the key or the reason it failed."""
+
     verified: bool
     detail: str
     checks: dict[str, str]
@@ -201,7 +211,23 @@ def build_report(
         times=times,
         status=status,
         signature=SignatureInfo(
-            present=parsed["signature_present"], verified=False, detail="not checked", checks={}
+            present=parsed["signature_present"],
+            state="not_checked",
+            verified=False,
+            detail="not checked",
+            checks={},
         ),
         warnings=warnings,
     )
+
+
+def apply_verification(report: Report, result: VerifyResult) -> Report:
+    """Return a copy of ``report`` that carries the outcome of a verification."""
+    signature = SignatureInfo(
+        present=report["signature"]["present"],
+        state="verified" if result["verified"] else "failed",
+        verified=result["verified"],
+        detail=result["detail"],
+        checks=dict(result["checks"]),
+    )
+    return {**report, "signature": signature}

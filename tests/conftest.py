@@ -112,23 +112,21 @@ def fake_subprocess(
     stdout: str,
     returncode: int = 0,
     error: Exception | None = None,
-) -> list[tuple[tuple[str, ...], dict[str, Any]]]:
-    """Replace shutil.which and subprocess.run; record each call."""
-    import subprocess
-
-    calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+) -> list[tuple[str, ...]]:
+    """Replace shutil.which and the bounded command runner; record each command line."""
+    calls: list[tuple[str, ...]] = []
 
     def which(name: str) -> str | None:
         return name if name in available else None
 
-    def run(argv: tuple[str, ...], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append((tuple(argv), {"shell": kwargs.get("shell")}))
+    def run(argv: tuple[str, ...], max_bytes: int, timeout: float) -> tuple[int, bytes]:
+        calls.append(tuple(argv))
         if error is not None:
             raise error
-        return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr="")
+        return returncode, stdout.encode("utf-8")[: max_bytes + 1]
 
     monkeypatch.setattr("jwtscope.inputs.shutil.which", which)
-    monkeypatch.setattr("jwtscope.inputs.subprocess.run", run)
+    monkeypatch.setattr("jwtscope.inputs.run_bounded", run)
     return calls
 
 

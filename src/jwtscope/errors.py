@@ -1,6 +1,11 @@
 """Exception types. Each carries the process exit code it maps to."""
 
-from jwtscope.constants import EXIT_BAD_TOKEN, EXIT_INPUT_ERROR, EXIT_VERIFY_FAILED
+from jwtscope.constants import (
+    EXIT_BAD_TOKEN,
+    EXIT_BROKEN_PIPE,
+    EXIT_INPUT_ERROR,
+    EXIT_VERIFY_FAILED,
+)
 
 
 class JwtScopeError(Exception):
@@ -16,9 +21,16 @@ class TokenFormatError(JwtScopeError):
 
 
 class VerificationError(JwtScopeError):
-    """The token was decoded but failed verification."""
+    """The token was decoded but failed verification.
+
+    ``check`` names the check that failed: ``signature`` or a claim such as ``exp``.
+    """
 
     exit_code = EXIT_VERIFY_FAILED
+
+    def __init__(self, message: str, *, check: str = "signature") -> None:
+        super().__init__(message)
+        self.check = check
 
 
 class KeyMaterialError(JwtScopeError):
@@ -31,3 +43,9 @@ class ConfigError(JwtScopeError):
 
 class TokenInputError(JwtScopeError):
     """No token could be read from the selected source."""
+
+
+class OutputClosedError(JwtScopeError):
+    """Standard output was closed by its reader, for example ``jwtd ... | head -1``."""
+
+    exit_code = EXIT_BROKEN_PIPE

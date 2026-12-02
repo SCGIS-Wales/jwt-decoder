@@ -14,6 +14,8 @@ from types import ModuleType
 from typing import Any, Final, Literal, TypedDict, cast
 
 from jwtscope.errors import KeyMaterialError, VerificationError
+from jwtscope.inputs import read_file_bounded
+from jwtscope.report import VerifyResult
 
 INSTALL_HINT: Final = 'install the verify extra: pip install "jwtscope[verify]"'
 
@@ -44,12 +46,6 @@ class KeyEntry(TypedDict):
     key: Any
 
 
-class VerifyResult(TypedDict):
-    verified: bool
-    detail: str
-    checks: dict[str, str]
-
-
 def require_jwt() -> ModuleType:
     """Import PyJWT or raise a :class:`KeyMaterialError` with the install hint."""
     try:
@@ -60,16 +56,8 @@ def require_jwt() -> ModuleType:
 
 
 def read_limited(path: Path, max_bytes: int, what: str) -> bytes:
-    """Read a key or secret file, refusing files above ``max_bytes``."""
-    try:
-        size = path.stat().st_size
-        if size > max_bytes:
-            raise KeyMaterialError(
-                f"{what} file {path} is {size} bytes, above the configured limit of {max_bytes}"
-            )
-        return path.read_bytes()
-    except OSError as exc:
-        raise KeyMaterialError(f"cannot read {what} file {path}: {exc.strerror}") from None
+    """Read a key or secret file, refusing more than ``max_bytes`` even from pipes."""
+    return read_file_bounded(path, max_bytes, what, KeyMaterialError)
 
 
 def entry_for_key(key: Any, kid: str | None = None, alg: str | None = None) -> KeyEntry:
@@ -321,7 +309,7 @@ def check_hmac_length(key: KeyEntry, alg: str) -> None:
         )
 
 
-def _checks(
+def _claim_checks(
     claims: Mapping[str, Any], *, audience: str | None, issuer: str | None, verify_exp: bool
 ) -> dict[str, str]:
     checks = dict.fromkeys(CHECK_NAMES, NOT_CHECKED)
@@ -338,6 +326,15 @@ def _checks(
     return checks
 
 
+def _failed(exc: VerificationError) -> VerifyResult:
+    """Describe a failed verification. Claims are only checked once the signature matched."""
+    checks = dict.fromkeys(CHECK_NAMES, NOT_CHECKED)
+    if exc.check != "signature":
+        checks["signature"] = "ok"
+    checks[exc.check] = f"failed: {exc}"
+    return VerifyResult(verified=False, detail=str(exc), checks=checks)
+
+
 def verify_token(
     token: str,
     key: KeyEntry,
@@ -350,7 +347,39 @@ def verify_token(
     enforce_minimum_key_length: bool,
     ignore_exp: bool = False,
 ) -> VerifyResult:
-    """Verify signature and time claims. Raises VerificationError or KeyMaterialError."""
+    """Verify signature and claims.
+
+    A failed check comes back as a result with ``verified`` false and the reason, so
+    callers can still show the token. Unusable keys raise :class:`KeyMaterialError`.
+    """
+    try:
+        return _verify(
+            token,
+            key,
+            allowed_algorithms=allowed_algorithms,
+            audience=audience,
+            issuer=issuer,
+            leeway_seconds=leeway_seconds,
+            require_exp=require_exp,
+            enforce_minimum_key_length=enforce_minimum_key_length,
+            ignore_exp=ignore_exp,
+        )
+    except VerificationError as exc:
+        return _failed(exc)
+
+
+def _verify(
+    token: str,
+    key: KeyEntry,
+    *,
+    allowed_algorithms: Sequence[str],
+    audience: str | None,
+    issuer: str | None,
+    leeway_seconds: int,
+    require_exp: bool,
+    enforce_minimum_key_length: bool,
+    ignore_exp: bool,
+) -> VerifyResult:
     jwt = require_jwt()
     errors = jwt.exceptions
     try:
@@ -393,25 +422,26 @@ def verify_token(
     except errors.InvalidSignatureError:
         raise VerificationError("signature does not match") from None
     except errors.ExpiredSignatureError:
-        raise VerificationError("token expired") from None
+        raise VerificationError("token expired", check="exp") from None
     except errors.ImmatureSignatureError:
-        raise VerificationError("token not yet valid") from None
+        raise VerificationError("token not yet valid", check="nbf") from None
     except errors.InvalidAudienceError:
-        raise VerificationError("audience mismatch") from None
+        raise VerificationError("audience mismatch", check="aud") from None
     except errors.InvalidIssuerError:
-        raise VerificationError("issuer mismatch") from None
+        raise VerificationError("issuer mismatch", check="iss") from None
     except errors.MissingRequiredClaimError as exc:
-        raise VerificationError(f"required claim {exc.claim} is missing") from None
+        check = exc.claim if exc.claim in CHECK_NAMES else "signature"
+        raise VerificationError(f"required claim {exc.claim} is missing", check=check) from None
     except errors.InvalidAlgorithmError:
         raise VerificationError(f"algorithm {alg} is not permitted for this key") from None
     except errors.InvalidIssuedAtError:
-        raise VerificationError("iat claim is not a valid time") from None
+        raise VerificationError("iat claim is not a valid time", check="iat") from None
     except errors.DecodeError:
         raise VerificationError("token is malformed and cannot be verified") from None
     except errors.PyJWTError as exc:
         raise VerificationError(f"verification failed: {type(exc).__name__}") from None
     detail = alg if key["kid"] is None else f"{alg}, kid {key['kid']}"
-    checks = _checks(
+    checks = _claim_checks(
         cast(dict[str, Any], claims), audience=audience, issuer=issuer, verify_exp=not ignore_exp
     )
     return VerifyResult(verified=True, detail=detail, checks=checks)

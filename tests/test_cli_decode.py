@@ -76,7 +76,9 @@ def test_explicit_decode_without_token_reads_the_pipe(
 def test_clipboard_option_decodes(
     token: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr("jwtscope.inputs.read_clipboard", lambda platform: f"Bearer {token}\n")
+    monkeypatch.setattr(
+        "jwtscope.inputs.read_clipboard", lambda platform, limit: f"Bearer {token}\n"
+    )
     assert main(["-c"]) == EXIT_OK
     assert "https://issuer.example" in capsys.readouterr().out
 

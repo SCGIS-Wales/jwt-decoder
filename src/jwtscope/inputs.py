@@ -5,10 +5,12 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping
-from typing import Final, TextIO
+import threading
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import IO, Final, TextIO, cast
 
-from jwtscope.errors import TokenInputError
+from jwtscope.errors import JwtScopeError, TokenInputError
 
 CLIPBOARD_COMMANDS: Final[Mapping[str, tuple[tuple[str, ...], ...]]] = {
     "darwin": (("pbpaste",),),
@@ -22,7 +24,64 @@ _INTERRUPT: Final = b"\x03"
 _BACKSPACE: Final = (b"\x7f", b"\x08")
 
 
-def read_clipboard(platform: str) -> str:
+def read_file_bounded(
+    path: Path, max_bytes: int, what: str, error: type[JwtScopeError] = TokenInputError
+) -> bytes:
+    """Read ``path`` but refuse more than ``max_bytes``, whatever kind of file it is.
+
+    Pipes and devices report a size of zero, so the limit is enforced on what is read,
+    never on what the file system says.
+    """
+    try:
+        with path.open("rb") as handle:
+            data = handle.read(max_bytes + 1)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise error(f"cannot read {what} file {path}: {reason}") from None
+    if len(data) > max_bytes:
+        raise error(f"{what} file {path} is above the configured limit of {max_bytes} bytes")
+    return data
+
+
+def read_stream_bounded(stream: TextIO, max_chars: int, what: str) -> str:
+    """Read a text stream to its end, refusing more than ``max_chars`` characters."""
+    text = stream.read(max_chars + 1)
+    if len(text) > max_chars:
+        raise TokenInputError(f"{what} is above the configured limit of {max_chars} characters")
+    return text
+
+
+def run_bounded(argv: Sequence[str], max_bytes: int, timeout: float) -> tuple[int | None, bytes]:
+    """Run ``argv`` without a shell; return its exit status and at most ``max_bytes + 1`` bytes.
+
+    A command that prints more than that is stopped, and one that outlives ``timeout``
+    seconds is stopped with :class:`subprocess.TimeoutExpired`.
+    """
+    process = subprocess.Popen(  # noqa: S603 - fixed argument vector, no shell
+        list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+    )
+    stdout = cast(IO[bytes], process.stdout)
+    received: list[bytes] = []
+    reader = threading.Thread(
+        target=lambda: received.append(stdout.read(max_bytes + 1)), daemon=True
+    )
+    reader.start()
+    reader.join(timeout)
+    timed_out = reader.is_alive()
+    if timed_out or (received and len(received[0]) > max_bytes):
+        process.kill()
+    reader.join(timeout)
+    try:
+        status: int | None = process.wait(timeout)
+    except subprocess.TimeoutExpired:
+        status = None
+    stdout.close()
+    if timed_out:
+        raise subprocess.TimeoutExpired(list(argv), timeout)
+    return status, received[0] if received else b""
+
+
+def read_clipboard(platform: str, max_bytes: int) -> str:
     """Return the clipboard text using the platform's clipboard command."""
     commands = CLIPBOARD_COMMANDS.get(platform, CLIPBOARD_COMMANDS["other"])
     for command in commands:
@@ -30,21 +89,18 @@ def read_clipboard(platform: str) -> str:
         if executable is None:
             continue
         try:
-            result = subprocess.run(  # noqa: S603 - fixed argument vector, no shell
-                (executable, *command[1:]),
-                shell=False,
-                timeout=CLIPBOARD_TIMEOUT_SECONDS,
-                capture_output=True,
-                text=True,
-                check=False,
+            status, data = run_bounded(
+                (executable, *command[1:]), max_bytes, CLIPBOARD_TIMEOUT_SECONDS
             )
         except (OSError, subprocess.SubprocessError):
             raise TokenInputError(f"clipboard command {command[0]} failed to run") from None
-        if result.returncode != 0:
+        if len(data) > max_bytes:
             raise TokenInputError(
-                f"clipboard command {command[0]} exited with status {result.returncode}"
+                f"clipboard content is above the configured limit of {max_bytes} bytes"
             )
-        return result.stdout
+        if status != 0:
+            raise TokenInputError(f"clipboard command {command[0]} exited with status {status}")
+        return data.decode("utf-8", errors="replace")
     names = ", ".join(c[0] for c in commands)
     raise TokenInputError(f"no clipboard command is available (tried {names})")
 
@@ -114,9 +170,9 @@ def read_token(arg: str | None, *, clipboard: bool, stdin: TextIO, max_bytes: in
     if arg is not None and arg != "-":
         text = arg
     elif clipboard:
-        text = read_clipboard(sys.platform)
+        text = read_clipboard(sys.platform, max_bytes)
     elif arg == "-" or not _isatty(stdin):
-        text = stdin.read(max_bytes + 1)
+        text = read_stream_bounded(stdin, max_bytes, "standard input")
     else:
         text = read_hidden_line(stdin.fileno(), max_bytes)
     if not text.strip():

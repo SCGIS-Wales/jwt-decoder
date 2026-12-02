@@ -4,8 +4,16 @@ import logging
 import sys
 
 from jwtscope.constants import APP_NAME
+from jwtscope.redact import redact
 
 _HANDLER_NAME = f"{APP_NAME}-stderr"
+
+
+def redact_record(record: logging.LogRecord) -> logging.LogRecord:
+    """Logging filter: format the message once and remove any token from it."""
+    record.msg = redact(record.getMessage())
+    record.args = None
+    return record
 
 
 def get_logger(name: str) -> logging.Logger:
@@ -21,4 +29,5 @@ def configure_logging(level: str) -> None:
         handler = logging.StreamHandler(sys.stderr)
         handler.set_name(_HANDLER_NAME)
         handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        handler.addFilter(redact_record)
         root.addHandler(handler)

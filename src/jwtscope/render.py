@@ -1,10 +1,12 @@
 """Render a report as text or JSON."""
 
+import codecs
+import io
 import json
 import textwrap
 import unicodedata
-from collections.abc import Mapping
-from typing import Any, Final
+from collections.abc import Iterable, Mapping
+from typing import Any, Final, TextIO
 
 import click
 
@@ -46,9 +48,28 @@ def use_colour(setting: str, *, isatty: bool, env: Mapping[str, str]) -> bool:
     return isatty and not env.get("NO_COLOR")
 
 
-def render_json(report: Report) -> str:
-    """Render the report as stable, indented JSON."""
-    return json.dumps(report, indent=2, ensure_ascii=False)
+def stream_is_utf8(stream: TextIO) -> bool:
+    """Return True when ``stream`` encodes text as UTF-8."""
+    try:
+        return codecs.lookup(getattr(stream, "encoding", None) or "ascii").name == "utf-8"
+    except LookupError:
+        return False
+
+
+def configure_streams(streams: Iterable[TextIO]) -> None:
+    """Make output streams escape characters they cannot encode instead of failing.
+
+    Redirected output on Windows often uses a legacy code page such as cp1252.
+    """
+    for stream in streams:
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="backslashreplace")
+
+
+def render_json(report: Report, *, ascii_only: bool = False) -> str:
+    """Render the report as stable, indented JSON; ``ascii_only`` escapes every non ASCII
+    character, for streams that cannot encode them."""
+    return json.dumps(report, indent=2, ensure_ascii=ascii_only)
 
 
 def _style(text: str, colour: bool, **styles: Any) -> str:
@@ -133,6 +154,9 @@ def _banner(report: Report, colour: bool) -> str:
     if signature["verified"]:
         state = _style("signature VERIFIED", colour, fg="green", bold=True)
         return f"{kind}  {alg}  {state} ({escape_control(signature['detail'])})"
+    if signature["state"] == "failed":
+        state = _style("verification FAILED", colour, fg="red", bold=True)
+        return f"{kind}  {alg}  {state}: {escape_control(signature['detail'])}"
     state = _style("signature NOT verified (decode only)", colour, fg="red", bold=True)
     return f"{kind}  {alg}  {state}"
 

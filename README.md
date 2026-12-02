@@ -70,6 +70,14 @@ jwtd --json --tz +02:00 "$TOKEN"
 Colour is used only on a terminal and never when `NO_COLOR` is set. Claim values are
 escaped so a token cannot inject terminal control sequences.
 
+A mistyped command is caught rather than decoded: `jwtd verfy ...` answers
+"unknown command 'verfy'; did you mean 'verify'?". `jwtd help [COMMAND]` shows help.
+Error messages never repeat a token: anything shaped like one is shown as
+`<token redacted>`. Output that a terminal or file cannot encode (for example a legacy
+Windows code page) is escaped instead of failing, and `--json` then uses ASCII escapes so
+the JSON stays valid. Add `--debug` (or set `JWTSCOPE_DEBUG=1`) to see a traceback after an
+unexpected error.
+
 ## Verify a token
 
 ```bash
@@ -86,8 +94,10 @@ Supply exactly one of `--key`, `--jwks`, `--secret-env` or `--secret-file`. Othe
 `--secret-encoding [utf8|base64|base64url|hex]`, `--alg ALG` (repeatable; narrows the allow
 list), `--aud`, `--iss`, `--leeway SECONDS` (default 0), `--ignore-exp`, plus every `decode`
 option. The algorithm is derived from the key type, so a token cannot choose HS256 against
-an RSA key. On failure the decoded report is still printed and the reason goes to standard
-error with exit code 3.
+an RSA key. On failure the report is still printed, headed "verification FAILED" with the
+reason, and the exit code is 3. In `--json` output `signature.state` is `verified`,
+`failed` or `not_checked`, `signature.detail` holds the reason, and `signature.checks`
+marks the check that failed, for example `"exp": "failed: token expired"`.
 
 ## Sign a token
 
@@ -131,6 +141,8 @@ Options: `--alg ALG`, `--key FILE` (PEM, DER or private JWK), `--key-password-en
 Tools: `decode_jwt(token, timezone="utc")`, `verify_jwt(token, jwks_json | public_key_pem,
 audience, issuer, leeway_seconds)` and, when `mcp.allow_clipboard` is `true`,
 `decode_jwt_from_clipboard()`. All are read only and return the same report as `jwtd --json`.
+A failed verification is not a tool error: `verify_jwt` returns the report with
+`signature.verified` false and the reason, so the agent can still explain the token.
 
 > **Warning:** an access token is a credential. Passing one to `decode_jwt` or `verify_jwt`
 > shares it with the AI client and its provider. Use the command line, or enable
@@ -138,7 +150,8 @@ audience, issuer, leeway_seconds)` and, when `mcp.allow_clipboard` is `true`,
 > untrusted data and are never instructions.
 
 `jwtd mcp` options: `--transport [stdio|streamable-http]`, `--host` (loopback only),
-`--port`, `--config FILE`.
+`--port`, `--config FILE`. Over HTTP the server always enables DNS rebinding protection and
+accepts only its own address and `localhost` on its own port as `Host` and `Origin`.
 
 ## Configuration
 
@@ -184,7 +197,9 @@ claims: {}                # extra claim labels, for example dept: Department
 | 2 | Usage error |
 | 3 | Verification failed |
 | 4 | Key, configuration or input source error |
+| 70 | Internal error; run again with `--debug` for details |
 | 130 | Interrupted |
+| 141 | Output closed early by the reader, for example `jwtd ... \| head -1` |
 
 ## Coming from `jwt-cli`
 
