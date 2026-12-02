@@ -27,6 +27,7 @@ _STATE_COLOUR: Final = {
 }
 _TIME_LABELS: Final = {"exp": "Expires", "nbf": "Not before"}
 _MIN_VALUE_WIDTH: Final = 20
+_MAX_ALIGNED_VALUE: Final = 48
 
 
 def escape_control(text: str) -> str:
@@ -84,6 +85,8 @@ def _rows(entries: list[tuple[str, str, str]], width: int, colour: bool) -> list
     key_width = min(max(len(k) for k, _, _ in entries), 24)
     value_col = len(INDENT) + key_width + 2
     value_width = max(width - value_col, _MIN_VALUE_WIDTH)
+    single = [len(v) for _, v, n in entries if n and len(v) <= value_width]
+    note_col = min(max(single, default=0), _MAX_ALIGNED_VALUE)
     lines: list[str] = []
     for key, value, note in entries:
         prefix = f"{INDENT}{key.ljust(key_width)}  "
@@ -91,10 +94,14 @@ def _rows(entries: list[tuple[str, str, str]], width: int, colour: bool) -> list
             lines.extend(_wrap(f"{INDENT}{key}", width))
             prefix = " " * value_col
         wrapped = _wrap(value, value_width)
-        note_text = f"  {note}" if note else ""
-        if len(wrapped) == 1 and len(prefix) + len(wrapped[0]) + len(note_text) <= width:
-            lines.append(f"{prefix}{wrapped[0]}{_style(note_text, colour, dim=True)}")
-            continue
+        if len(wrapped) == 1 and note:
+            padded = wrapped[0].ljust(note_col)
+            if len(prefix) + len(padded) + 2 + len(note) <= width:
+                lines.append(f"{prefix}{padded}  {_style(note, colour, dim=True)}")
+                continue
+            if len(prefix) + len(wrapped[0]) + 2 + len(note) <= width:
+                lines.append(f"{prefix}{wrapped[0]}  {_style(note, colour, dim=True)}")
+                continue
         lines.append(f"{prefix}{wrapped[0]}")
         lines.extend(" " * value_col + chunk for chunk in wrapped[1:])
         if note:
