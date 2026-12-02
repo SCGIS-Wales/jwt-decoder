@@ -1,7 +1,7 @@
 # jwtscope 1.0: hardening, complete JOSE coverage, identity provider insight and automated releases
 
 * **Date:** 2 December 2026
-* **Status:** Draft for approval
+* **Status:** Approved on 2 December 2026; answers to the builder check are folded in and marked "from the builder check"
 * **Branch:** `claude/loving-cori-ffbpj4` (created from `main` at `e4f4849`)
 * **Builds on:** `docs/plans/2026-12-02-jwtscope-plan.md` (the 0.1.0 rewrite, merged but never released)
 
@@ -115,7 +115,7 @@ The functional core stays: pure functions for parsing, reporting and rendering, 
 | `report.py`, `render.py` | Report schema 2; summary, custom claims, lists, nested values, ISO times | Extended |
 | `cli.py`, `inputs.py`, `mcp_server.py`, `config.py` | New commands and options, safety fixes | Extended |
 
-Extras: `crypto` (`joserfc`, `cryptography`) for signing, verifying, encrypting and decrypting; `verify` stays as an alias of `crypto`; `mcp` adds the MCP SDK; `all` is everything.
+Extras: `crypto` (`joserfc`, `cryptography`, `truststore`) for signing, verifying, encrypting, decrypting and fetching keys; `verify` stays as an alias of `crypto`; `mcp` adds the MCP SDK; `all` is everything.
 
 ### 6.2 Algorithm coverage
 
@@ -127,7 +127,7 @@ Extras: `crypto` (`joserfc`, `cryptography`) for signing, verifying, encrypting 
 | JWE content encryption | `A128CBC-HS256`, `A192CBC-HS384`, `A256CBC-HS512`, `A128GCM`, `A192GCM`, `A256GCM`; compression `DEF` |
 | Never | `none` for signing or verification; `RSA1_5` for encryption |
 
-Any algorithm `joserfc` lacks (expected: `RSA-OAEP-384`, `RSA-OAEP-512`, `ML-DSA`) is added through its registries on top of `cryptography`, never by hand written primitives. `ML-DSA` identifiers and the `AKP` JWK format follow the IETF specification for ML-DSA in JOSE and are checked against the IANA registry at build time; documentation marks them as post quantum and newly standardized.
+`joserfc` 1.8.0 lacks `RSA-OAEP-384`, `RSA-OAEP-512` and `ML-DSA` (checked); they are added through its algorithm and key type registries on top of `cryptography`, which provides ML-DSA, never by hand written primitives. `ML-DSA` identifiers and the `AKP` JWK format follow the IETF specification for ML-DSA in JOSE and are checked against the IANA registry at build time; documentation marks them as post quantum and newly standardized.
 
 ### 6.3 Keys and verification
 
@@ -136,16 +136,16 @@ Any algorithm `joserfc` lacks (expected: `RSA-OAEP-384`, `RSA-OAEP-512`, `ML-DSA
 * **Several keys:** `--key` is repeatable, so the primary and secondary AD FS token signing certificates can both be given during rollover.
 * **Algorithm confusion:** permitted algorithms come from the key type and curve, intersected with configuration and `--alg`; a `joserfc` registry is built per call with exactly those algorithms. `none` is never registered.
 * **Strength:** RSA below 2048 bits and HMAC secrets shorter than the hash output are refused with the measured size in the message (R5).
-* **Issuer and audience:** `--iss` and `--aud` are repeatable (any match). `--tenant TID` is a shortcut that accepts the v1 and v2 Entra issuers for that tenant. For tokens recognized as Entra ID, an unchecked issuer is shown as a warning that the signing keys are shared by all tenants (S2).
+* **Issuer and audience:** `--iss` and `--aud` are repeatable (any match). `--tenant TID` is a shortcut that accepts the v1 and v2 Entra issuers for that tenant. For tokens recognized as Entra ID, an unchecked issuer is shown as a warning that the signing keys are shared by all tenants (S2). A tenant, issuer or audience counts as checked only when it came from you, never from the token (from the builder check).
 * **Custom claim assertions:** `--require-claim NAME` (present), `--require-claim NAME=TEXT` (equal, or a member when the claim is a list or space separated like `scp`), `--require-claim NAME:=JSON` (equal as JSON). Each appears in the checks as `claim NAME`.
 * **Failure is data:** the report always carries `signature.verified`, a `detail` with the reason, and per check values `ok`, `failed: <reason>` or `not checked`; text, JSON and MCP all show it. Exit code 3 is unchanged (R3).
 * **Microsoft Graph:** when a Graph token fails verification the report adds the explanation that only Graph can validate it (U4).
 
 ### 6.4 Encrypted tokens
 
-* `jwtd decrypt [TOKEN] (--key FILE | --jwks FILE | --secret-env NAME | --secret-file FILE | --password-env NAME)` decrypts and shows the inner claims; the banner states that the inner signature is not verified.
-* `jwtd verify TOKEN --decrypt-key FILE ...` decrypts, then verifies the inner JWS with the usual key options.
-* `jwtd encode ... --encrypt-to FILE [--key-alg ALG] [--enc ENC]` signs, then encrypts to the recipient public key (nested JWT with `cty: JWT`, as RFC 7519 recommends). An encrypted token without an inner signature cannot be produced, consistent with the rule that unsigned tokens are never minted.
+* `jwtd decrypt [TOKEN] (--key FILE | --jwks FILE | --secret-env NAME | --secret-file FILE | --password-env NAME)` decrypts and shows the inner claims; the banner states that the inner signature is not verified. The symmetric key for `dir`, `A128KW` to `A256KW` and `A128GCMKW` to `A256GCMKW` comes from `--secret-env` or `--secret-file` (with `--secret-encoding`) or an `oct` JWK file in `--key`; a `PBES2` password comes from `--password-env` only.
+* `jwtd verify TOKEN --decrypt-key FILE ...` decrypts, then verifies the inner JWS with the usual key options. `--decrypt-key` is repeatable and accepts private keys, private JWKs, key sets and `oct` JWK files; `--decrypt-password-env NAME` supplies a `PBES2` password. The `--secret-*` options keep meaning the HMAC verification secret (from the builder check).
+* `jwtd encode ... --encrypt-to FILE [--key-alg ALG] [--enc ENC]` signs, then encrypts to the recipient public key (nested JWT with `cty: JWT`, as RFC 7519 recommends). An encrypted token without an inner signature cannot be produced, consistent with the rule that unsigned tokens are never minted. `--encrypt-to` accepts a public key, certificate, public JWK or `oct` JWK file; `--encrypt-password-env NAME` supplies a `PBES2` password. Encoding never compresses (RFC 8725 section 3.6); decryption accepts `zip: DEF` within the limit below (from the builder check).
 * Limits: `p2c` at most 300,000 and decompressed payloads at most 250 KB (both enforced by `joserfc`), token size from configuration. Allowed key management and content algorithms come from configuration; `RSA1_5` is accepted for decryption with a warning and can be switched off.
 * MCP decodes a JWE header only, as today.
 
@@ -177,7 +177,7 @@ Summary
   Granted      roles Orders.Read.All, Orders Write
   Lifetime     1 h, issued 1 min ago, expires in 59 min
   Note         group overage: groups were replaced by a Microsoft Graph link
-  Verify with  jwtd verify --oidc https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0 --aud api://orders
+  Verify with  jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud <your API>
 
 Claims
   azpacr      2                              Client authentication: certificate
@@ -193,8 +193,8 @@ Summary
   Issuer       AD FS at adfs.contoso.com (2012 R2 style: x5t header, no kid)
   Token        access token for relying party https://api.contoso.com/orders
   User         alice@contoso.com (CONTOSO\alice), password authentication
-  Verify with  export the token signing certificate, then
-               jwtd verify --key adfs-signing.cer --aud microsoft:identityserver:https://api.contoso.com/orders
+  Verify with  export the token signing certificate from your AD FS farm, then
+               jwtd verify --key adfs-signing.cer --aud microsoft:identityserver:<your relying party id>
 
 Claims
   auth_time   2026-12-02T18:59:00.123Z   Authenticated at, 1 h ago (ISO 8601 text, not a NumericDate)
@@ -215,10 +215,10 @@ Rules: lists of short scalars are comma separated, long lists put one item per l
 ### 6.7 Key fetching
 
 * `jwtd verify TOKEN --oidc ISSUER_URL` reads `ISSUER_URL/.well-known/openid-configuration`, checks the document's `issuer` matches (OpenID Connect Discovery section 4.3), then fetches `jwks_uri`. `--jwks-url URL` fetches a key set directly.
-* With `--oidc`, the issuer check defaults to the discovered `issuer`, plus `access_token_issuer` when present (AD FS access tokens use `http://<host>/adfs/services/trust`). Entra `common` and `organizations` discovery documents carry `{tenantid}`; the token's `tid` is substituted and checked.
-* Transport: HTTPS only; certificate verification against the system trust store (`SSL_CERT_FILE` and `HTTPS_PROXY` are honoured for corporate networks); redirects only to HTTPS and at most three; connect and read timeouts; response size capped by `limits.max_fetch_bytes`; JSON validated before use.
+* With `--oidc`, the issuer check defaults to the discovered `issuer`, plus `access_token_issuer` when present (AD FS access tokens use `http://<host>/adfs/services/trust`). Entra `common` and `organizations` discovery documents carry `{tenantid}`; substituting the token's own `tid` only proves the issuer is well formed, so it never counts as an issuer check: `iss` stays `not checked` and the shared key warning (S2) applies until `--tenant` or `--iss` pins it (from the builder check).
+* Transport: HTTPS only; certificate verification against the operating system trust store through `truststore`, so corporate TLS inspection roots in the macOS Keychain or the Windows store work, with `SSL_CERT_FILE` taking precedence when set and `HTTPS_PROXY` honoured (from the builder check); redirects only to HTTPS and at most three; connect and read timeouts; response size capped by `limits.max_fetch_bytes`; JSON validated before use.
 * Resilience: retries with exponential backoff and jitter on connection errors, HTTP 429 and 5xx (honouring `Retry-After` up to a cap); key sets cached on disk with owner only permissions, for `Cache-Control` max age bounded by configuration; an unknown `kid` triggers at most one refresh per minute (key rotation); when the issuer is unreachable, cached keys up to `fetch.max_stale_seconds` old are used with a warning.
-* The URL always comes from the user. The `Verify with` hint prints a ready command; it never runs one.
+* The URL always comes from the user. The `Verify with` hint never runs anything, and the values that decide trust (tenant, AD FS host, audience) appear in it as placeholders such as `<your tenant id>`, never copied from the token; the Summary still shows what the token claims (from the builder check).
 * MCP: `verify_jwt` accepts `oidc_issuer` or `jwks_url` only when `mcp.allow_network` is true and the URL starts with an entry in `mcp.allowed_key_urls`; the tool's `openWorldHint` reflects the setting.
 
 ### 6.8 MCP server
@@ -282,7 +282,9 @@ Unknown keys stay errors, every value is validated, and `none` can still never b
 
 ### 6.11 Report schema 2
 
-`schema_version` becomes 2. Existing members keep their meaning, and `signature` gains reasons. New members: `encryption` (`decrypted`, `alg`, `enc`, `detail` or null), `inner` (the report of a nested JWT or null), `profile` (`id`, `name`, `facts`, `notes`, `verify_hint` or null), and `claim_info` (per claim `label`, `known`, `value_note`, `source`). `claims` stays exactly as issued.
+`schema_version` becomes 2. Existing members keep their meaning, and `signature` gains reasons. New members: `encryption` (`decrypted`, `alg`, `enc`, `kid`, `detail`, or null for a JWS), `inner` (header and algorithm of the inner JWS of a nested token, or null), `profile` (`id`, `name`, `captures`, `notes`, `verify_hint`, or null), `summary` (the Summary rows, each `label` and `text`) and `claim_info` (per claim `label`, `known`, `value_note`, `source`). `claims` stays exactly as issued.
+
+For an encrypted token the report describes the token as a whole (from the builder check). `header` is the outermost (JWE) header. `claims`, `times`, `status`, `summary` and `claim_info` describe the decrypted claims, which for a nested token are the inner JWS claims. `signature` describes the JWS layer, so `signature.verified` is true only when a signature was verified against a key you supplied. A token that is encrypted but not signed is never reported as verified, because anyone holding the recipient's public key can produce one. `--get`, `--require-active`, `--require-claim`, exit codes and MCP results all use this view.
 
 ### 6.12 Security model changes
 
@@ -320,7 +322,7 @@ you merge it  → tag vX.Y.Z and GitHub release → full test suite on the tag �
 
 * Dependabot for `uv` and `github-actions`, weekly, grouped by update type.
 * An auto merge workflow arms auto merge on Dependabot patch and minor updates once required checks pass; major updates wait for review.
-* Rust compiled Python dependencies (`cryptography`, `pydantic-core`, `rpds-py`, plus the tools `ruff` and `uv`) are covered by `uv.lock`, Dependabot and `pip-audit`.
+* Rust compiled Python dependencies (`cryptography`, `pydantic-core`, `rpds-py`) and the `ruff` tool are pinned in `uv.lock` and covered by Dependabot and `pip-audit`. The `uv` binary is not in the lock file, so CI currently installs whatever is newest: one shared setup action pins it to an exact version, and `hatchling` gets an exact pin in `build-system.requires`, so release builds are reproducible (my call).
 
 ### 7.5 Rust
 
@@ -337,7 +339,7 @@ These cannot be done from this session (the environments API is blocked here, an
 
 ## 8. Delivery: branch and pull requests
 
-All work happens on `claude/loving-cori-ffbpj4`, branched from `main`. Each phase is one pull request opened through the GitHub API with a Conventional Commits title and auto merge armed, so it merges once every required check passes. After each merge the branch restarts from the new `main` for the next phase.
+All work happens on `claude/loving-cori-ffbpj4`, branched from `main`. Each phase is one pull request opened through the GitHub API with a Conventional Commits title and auto merge armed, so it merges once every required check passes. Branch protection on `main` requires the CI checks and forbids force pushes, without requiring an approving review, because the builder cannot approve its own pull requests. If the auto merge setting or branch protection cannot be enabled through the API, I merge each phase pull request through the API once every check is green, never earlier (from the builder check). After each merge the branch restarts from the new `main` for the next phase.
 
 | Phase | Pull request title | Contents | Fixes |
 |---|---|---|---|
@@ -384,6 +386,12 @@ Each is cheap to change before phase 1 starts.
 8. Auto merge is armed on the phase pull requests; tell me if you would rather merge them yourself.
 9. Dependabot patch and minor updates merge automatically once checks pass.
 10. Small additions not asked for: `--get`, `--require-active`, `@FILE`, `config init` and `mcp --print-config`.
+11. `uv` and `hatchling` are pinned to exact versions so release builds are reproducible.
+12. From the builder check: a tenant, issuer, AD FS host or audience counts as checked only when you supplied it, and the verification hint shows placeholders for them (sections 6.3, 6.5 and 6.7).
+13. From the builder check: symmetric JWE keys come from `oct` JWK files or, for `decrypt`, the `--secret-*` options; `PBES2` passwords come from `--*-password-env` options; encoding never compresses (section 6.4).
+14. From the builder check: for encrypted tokens the report shows the decrypted claims and the JWS layer's signature, so `signature.verified` always means a signature you trust was checked (section 6.11).
+15. From the builder check: `truststore` joins the `crypto` extra so key fetching works behind corporate TLS inspection (section 6.7).
+16. From the builder check: branch protection requires checks but no approving review; if auto merge cannot be enabled, I merge each green phase pull request through the API (section 8).
 
 ## 12. Left to the builder
 
