@@ -1,0 +1,36 @@
+JWT  RS256  signature NOT verified (decode only)
+
+Summary
+  Issuer       AD FS at adfs.contoso.com (2012 R2 style: x5t header, no kid)
+  Token        access token for relying party https://api.contoso.com/orders
+  User         alice@contoso.com (CONTOSO\alice), signed in with password over a protected
+               connection
+  Client       3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718
+  Lifetime     1 h, issued 1 min ago, expires in 59 min
+  Note         AD FS 2012 R2 sends auth_time as ISO 8601 text, not as a NumericDate
+  Verify with  export the token signing certificate from your AD FS farm, then jwtd verify --key
+               adfs-signing.cer --aud microsoft:identityserver:<your relying party id>
+
+Header
+  typ  JWT
+  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
+  x5t  adfs-thumbprint
+
+Claims
+  aud                       microsoft:identityserver:https://api.contoso.com/orders  Audience
+  iss                       http://adfs.contoso.com/adfs/services/trust       Issuer
+  iat                       1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
+  exp                       1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  upn                       alice@contoso.com                                 User principal name
+  http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname
+                            CONTOSO\alice                                     Windows account name
+  group                     Domain Users, Order Admins                        Groups
+  auth_time                 2026-12-02T11:59:00.000Z
+                            Authenticated at, 1 h 1 min ago (ISO 8601 text, not a NumericDate)
+  authmethod                urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport
+                            Authentication method: password over a protected connection
+  ver                       1.0                                               Token version
+  appid                     3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Application identifier
+
+Status
+  ACTIVE, expires in 59 min

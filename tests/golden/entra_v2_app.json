@@ -1,0 +1,213 @@
+{
+  "schema_version": 2,
+  "kind": "jws",
+  "header": {
+    "typ": "JWT",
+    "alg": "RS256",
+    "kid": "entra-key-1",
+    "x5t": "entra-key-1"
+  },
+  "algorithm": {
+    "alg": "RS256",
+    "enc": null,
+    "description": "RSASSA-PKCS1-v1_5 using SHA-256"
+  },
+  "claims": {
+    "aud": "api://orders",
+    "iss": "https://login.microsoftonline.com/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/v2.0",
+    "iat": 1796216340,
+    "nbf": 1796216340,
+    "exp": 1796219940,
+    "aio": "E2RgYPhpZ3l1cmVkU2Vzc2lvbkRhdGE=",
+    "azp": "3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718",
+    "azpacr": "2",
+    "idtyp": "app",
+    "oid": "6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+    "rh": "0.ARoAQ29udG9zbw.",
+    "roles": [
+      "Orders.Read.All",
+      "Orders.Write"
+    ],
+    "sub": "6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5",
+    "tid": "8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f",
+    "uti": "c3VwZXJ1bmlxdWU",
+    "ver": "2.0",
+    "costCentre": "4711"
+  },
+  "payload_text": null,
+  "times": {
+    "exp": {
+      "epoch": 1796219940,
+      "iso": "2026-12-02T13:59:00+00:00",
+      "relative": "in 59 min",
+      "note": null
+    },
+    "nbf": {
+      "epoch": 1796216340,
+      "iso": "2026-12-02T12:59:00+00:00",
+      "relative": "1 min ago",
+      "note": null
+    },
+    "iat": {
+      "epoch": 1796216340,
+      "iso": "2026-12-02T12:59:00+00:00",
+      "relative": "1 min ago",
+      "note": null
+    }
+  },
+  "status": {
+    "state": "active",
+    "seconds_to_expiry": 3540
+  },
+  "signature": {
+    "present": true,
+    "state": "not_checked",
+    "verified": false,
+    "detail": "not checked",
+    "checks": {},
+    "alg": null,
+    "kid": null
+  },
+  "encryption": null,
+  "inner": null,
+  "profile": {
+    "id": "entra-v2",
+    "name": "Microsoft Entra ID v2.0",
+    "captures": {
+      "tenant": "8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f"
+    },
+    "notes": [],
+    "verify_hint": "save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+  },
+  "summary": [
+    {
+      "label": "Issuer",
+      "text": "Microsoft Entra ID v2.0, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f"
+    },
+    {
+      "label": "Token",
+      "text": "access token, application permissions (no user) for api://orders"
+    },
+    {
+      "label": "Client",
+      "text": "3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718, client authentication: certificate"
+    },
+    {
+      "label": "Granted",
+      "text": "roles Orders.Read.All, Orders.Write"
+    },
+    {
+      "label": "Lifetime",
+      "text": "1 h, issued 1 min ago, expires in 59 min"
+    },
+    {
+      "label": "Verify with",
+      "text": "save https://login.microsoftonline.com/<your tenant id>/discovery/v2.0/keys as keys.json, then jwtd verify --jwks keys.json --tenant <your tenant id> --aud <your API>"
+    }
+  ],
+  "claim_info": {
+    "aud": {
+      "label": "Audience",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "iss": {
+      "label": "Issuer",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "iat": {
+      "label": "Issued at",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "nbf": {
+      "label": "Not before",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "exp": {
+      "label": "Expires",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "aio": {
+      "label": "Session data (internal)",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "azp": {
+      "label": "Authorized party",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "azpacr": {
+      "label": "Client authentication method",
+      "known": true,
+      "value_note": "certificate",
+      "source": "jwtscope"
+    },
+    "idtyp": {
+      "label": "Token type (application or user)",
+      "known": true,
+      "value_note": "application only, no user",
+      "source": "jwtscope"
+    },
+    "oid": {
+      "label": "Object identifier",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "rh": {
+      "label": "Refresh hint (internal)",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "roles": {
+      "label": "Roles",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "sub": {
+      "label": "Subject",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "tid": {
+      "label": "Tenant identifier",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "uti": {
+      "label": "Token identifier (internal)",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "ver": {
+      "label": "Token version",
+      "known": true,
+      "value_note": null,
+      "source": "jwtscope"
+    },
+    "costCentre": {
+      "label": null,
+      "known": false,
+      "value_note": null,
+      "source": null
+    }
+  },
+  "warnings": []
+}

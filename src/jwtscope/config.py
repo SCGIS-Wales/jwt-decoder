@@ -23,6 +23,13 @@ from jwtscope.keys import ALL_KEY_MANAGEMENT, ALL_SIGNING, CONTENT_KEY_BYTES
 from jwtscope.timezones import ZONE_HELP, is_timezone
 
 CONFIG_FILE_NAME: Final = "config.yaml"
+TEMPLATE_HEADER: Final = """\
+# jwtscope configuration, written by jwtd config init. Every setting is commented out and
+# shows its default: remove the # in front of a setting and of its section to change it.
+# jwtd config show prints the effective configuration.
+"""
+PRIVATE_FILE_MODE: Final = 0o600
+PRIVATE_DIR_MODE: Final = 0o700
 
 SIGNING_ALGORITHMS: Final = ALL_SIGNING
 RSA1_5: Final = "RSA1_5"
@@ -351,6 +358,35 @@ def load_config(path: Path | None = None, *, env: Mapping[str, str] | None = Non
     if not isinstance(user, Mapping):
         raise ConfigError(f"configuration file {chosen} must contain a mapping at the top level")
     return validate_config(_merge(defaults, user))
+
+
+def config_template() -> str:
+    """The packaged defaults with every line commented out, under a short explanation."""
+    lines = _packaged_text("defaults.yaml").splitlines()
+    body = [f"# {line}" if line.strip() else "" for line in lines if not line.startswith("#")]
+    return TEMPLATE_HEADER + "\n" + "\n".join(body) + "\n"
+
+
+def write_config_file(path: Path, *, force: bool = False) -> None:
+    """Write :func:`config_template` to ``path``, readable and writable only by its owner.
+
+    An existing file is replaced only with ``force``.
+    """
+    flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if force else os.O_EXCL)
+    try:
+        path.parent.mkdir(mode=PRIVATE_DIR_MODE, parents=True, exist_ok=True)
+    except OSError as exc:
+        reason = exc.strerror or type(exc).__name__
+        raise ConfigError(f"cannot create the folder {path.parent}: {reason}") from None
+    try:
+        handle = os.open(path, flags, PRIVATE_FILE_MODE)
+    except FileExistsError:
+        raise ConfigError(f"{path} already exists; add --force to replace it") from None
+    except OSError as exc:
+        raise ConfigError(f"cannot write {path}: {exc.strerror or type(exc).__name__}") from None
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(config_template())
+    path.chmod(PRIVATE_FILE_MODE)
 
 
 def load_claim_glossary(cfg: Config) -> dict[str, str]:

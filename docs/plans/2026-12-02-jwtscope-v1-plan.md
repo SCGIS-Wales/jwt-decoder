@@ -69,12 +69,12 @@
 
 ## Phase 4: `feat: issuer profiles, custom claims and friendlier output`
 
-- [ ] **4.1 Profiles.** `tests/idp.py` builders (Entra v1, v2, Graph with hashed nonce, AD FS 2012 R2 and 2016, discovery); `profiles.yaml` (`summary_claims`, ordered `profiles` with `match`, `any_of`, `issuer_text`, `notes`, `tenant_issuers`, `verify_hint` with placeholders, `warn_unpinned_issuer`); `profiles.py`: `ProfileMatch`, `load_profiles`, `load_summary_claims`, `rule_holds`, `match_profile`, `issuers_for_tenant`.
-- [ ] **4.2 Claim knowledge.** `claims.yaml` additions (Entra claims, AD FS claim URIs), `claim_values.yaml` with source comments, `ClaimInfo`, `describe_claims(...)`, configuration `claim_values`.
-- [ ] **4.3 Summary and times.** `summary.build_summary(...) -> list[SummaryRow]`; `config.Knowledge` and `load_knowledge(cfg)`; `build_report(parsed, cfg, now, tz, knowledge=None)`; `profile`, `summary`, `claim_info` members; ISO 8601 time strings, lifetime, future `iat`, `xms_tcdt`.
-- [ ] **4.4 Rendering.** `render_text(report, *, colour, width, show_summary=True)`, `format_value(value, width)`; comma lists, one per line when long, trees to depth four; `custom claim` labels; golden files under `tests/golden/` with `--update-golden`; `--no-summary`.
-- [ ] **4.5 Verification additions.** `--tenant`, `--require-claim` via `verify.parse_requirement`, shared key warning, Graph explanation, MCP `required_claims` and `expected_claims`, `verify.required_claims`.
-- [ ] **4.6 Conveniences.** Typed `--claim`/`--header` (`NAME=TEXT`, `NAME:=JSON`), `--get`, `--require-active` (exit 5), `@FILE`, IANA zones, paste window, `tokens.strip_invisible`, `config init`.
+- [x] **4.1 Profiles.** `tests/idp.py` builders (Entra v1, v2, Graph with hashed nonce, AD FS 2012 R2 and 2016; discovery documents move to 5.2, where they are first used); `profiles.yaml` (`summary_claims`, ordered `profiles` with `match`, `any_of`, `issuer_text`, `notes`, `tenant_issuers`, `verify_hint` with placeholders, `warn_unpinned_issuer`); `profiles.py`: `ProfileMatch`, `load_profiles`, `load_summary_claims`, `rule_holds`, `match_profile`, `issuers_for_tenant`.
+- [x] **4.2 Claim knowledge.** `claims.yaml` additions (Entra claims, AD FS claim URIs), `claim_values.yaml` with source comments, `ClaimInfo`, `describe_claims(...)`, configuration `claim_values`.
+- [x] **4.3 Summary and times.** `summary.build_summary(...) -> list[SummaryRow]`; `config.Knowledge` and `load_knowledge(cfg)`; `build_report(parsed, cfg, now, tz, knowledge=None)`; `profile`, `summary`, `claim_info` members; ISO 8601 time strings, lifetime, future `iat`, `xms_tcdt`.
+- [x] **4.4 Rendering.** `render_text(report, *, colour, width, show_summary=True)`, `format_value(value, width)`; comma lists, one per line when long, trees to depth four; `custom claim` labels; golden files under `tests/golden/` with `--update-golden`; `--no-summary`.
+- [x] **4.5 Verification additions.** `--tenant`, `--require-claim` via `verify.parse_requirement`, shared key warning, Graph explanation, MCP `required_claims` and `expected_claims`, `verify.required_claims`.
+- [x] **4.6 Conveniences.** Typed `--claim`/`--header` (`NAME=TEXT`, `NAME:=JSON`), `--get`, `--require-active` (exit 5), `@FILE`, IANA zones, paste window, `tokens.strip_invisible`, `config init`.
 - [ ] **4.7 Ship.**
 
 ## Phase 5: `feat: verify with keys from OpenID Connect discovery or a JWKS URL`

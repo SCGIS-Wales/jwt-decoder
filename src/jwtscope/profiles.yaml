@@ -27,6 +27,7 @@ summary_claims:
   user_detail:
     - winaccountname
     - "http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname"
+    - unique_name
     - name
   user_method:
     - amr
@@ -198,6 +199,11 @@ profiles:
       - {header: x5t, present: true}
       - {header: kid, present: false}
     issuer_text: "AD FS at {host} (2012 R2 style: x5t header, no kid)"
+    # AD FS 2012 R2 issues JSON Web Tokens only as OAuth 2.0 access tokens.
+    token_kinds:
+      - text: access token
+        match:
+          - {claim: aud, present: true}
     audience:
       pattern: 'microsoft:identityserver:(?P<rp>.+)'
       text: 'relying party {rp}'
@@ -260,3 +266,5 @@ profiles:
     name: OAuth 2.0 JWT access token (RFC 9068)
     match:
       - {header: typ, one_of: [at+jwt, application/at+jwt], ignore_case: true}
+    notes:
+      - follows the JSON Web Token profile for OAuth 2.0 access tokens (RFC 9068)

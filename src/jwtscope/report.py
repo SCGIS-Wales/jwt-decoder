@@ -123,8 +123,6 @@ def humanize_delta(seconds: int) -> str:
         count, remaining = divmod(remaining, size)
         if count:
             parts.append(f"{count} {unit}")
-        if len(parts) == 2 or (parts and remaining == 0):
-            break
     return " ".join(parts[:2])
 
 

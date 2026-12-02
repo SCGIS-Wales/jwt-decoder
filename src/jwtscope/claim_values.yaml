@@ -18,15 +18,15 @@ azpacr:
   "1": client secret
   "2": certificate
 
+apptype:
+  # AD FS access tokens: https://learn.microsoft.com/en-us/windows-server/identity/ad-fs/overview/ad-fs-openid-connect-oauth-concepts
+  Public: public client, cannot keep a secret
+  Confidential: confidential client, holds a credential
+
 idtyp:
   # https://learn.microsoft.com/en-us/entra/identity-platform/optional-claims-reference
   app: application only, no user
   user: user
-
-ver:
-  # https://learn.microsoft.com/en-us/entra/identity-platform/access-token-claims-reference
-  "1.0": "version 1.0 format (Entra ID issuer https://sts.windows.net/<tenant>/)"
-  "2.0": "version 2.0 format (Entra ID issuer https://login.microsoftonline.com/<tenant>/v2.0)"
 
 authmethod: &authentication_methods
   # AD FS authentication method references. SAML 2.0 authentication context classes:

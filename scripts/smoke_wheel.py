@@ -40,6 +40,25 @@ SAMPLE_TOKEN = ".".join(
 )
 
 
+SMOKE_TENANT = "00000000-0000-0000-0000-000000000001"
+PROFILE_TOKEN = ".".join(
+    (
+        _b64(json.dumps({"alg": "RS256", "typ": "JWT", "kid": "smoke"}).encode()),
+        _b64(
+            json.dumps(
+                {
+                    "iss": f"https://login.microsoftonline.com/{SMOKE_TENANT}/v2.0",
+                    "tid": SMOKE_TENANT,
+                    "azpacr": "2",
+                    "costCentre": 4711,
+                }
+            ).encode()
+        ),
+        _b64(b"not a real signature"),
+    )
+)
+
+
 def jwtd_path() -> Path:
     """Return the ``jwtd`` console script installed beside this interpreter."""
     name = "jwtd.exe" if os.name == "nt" else "jwtd"
@@ -70,6 +89,20 @@ def check_decode() -> None:
     result = run_jwtd(SAMPLE_TOKEN)
     if result.returncode != 0 or "signature NOT verified" not in result.stdout:
         raise SmokeError(f"decoding the sample token failed (exit {result.returncode})")
+
+
+def check_profiles() -> None:
+    """Recognise an issuer and explain a claim value, which needs the packaged data files."""
+    result = run_jwtd("--json", PROFILE_TOKEN)
+    if result.returncode != 0:
+        raise SmokeError(f"decoding the profile sample failed (exit {result.returncode})")
+    report = json.loads(result.stdout)
+    if (report["profile"] or {}).get("id") != "entra-v2":
+        raise SmokeError("the packaged issuer profiles did not recognise Microsoft Entra ID")
+    if report["claim_info"]["azpacr"]["value_note"] != "certificate":
+        raise SmokeError("the packaged claim value descriptions are missing")
+    if report["claim_info"]["costCentre"]["known"]:
+        raise SmokeError("a custom claim was not marked as custom")
 
 
 async def _tool_names() -> list[str]:
@@ -142,6 +175,7 @@ def check_jwe() -> None:
 CHECKS: dict[str, Callable[[], None]] = {
     "version": check_version,
     "decode": check_decode,
+    "profiles": check_profiles,
     "mcp": check_mcp,
     "jwe": check_jwe,
 }

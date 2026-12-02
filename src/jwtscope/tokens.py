@@ -37,8 +37,12 @@ def _finite_float(text: str) -> float:
 
 def loads_json(text: str | bytes, **options: Any) -> Any:
     """Parse JSON as RFC 8259 defines it: ``NaN``, ``Infinity`` and numbers beyond the range
-    of a double are refused, because they cannot be written back as JSON."""
-    return json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
+    of a double are refused, because they cannot be written back as JSON. Nesting too deep
+    to parse is a ``ValueError`` too, so every caller handles all bad input in one place."""
+    try:
+        return json.loads(text, parse_constant=_no_constant, parse_float=_finite_float, **options)
+    except RecursionError:
+        raise ValueError("JSON is nested too deeply") from None
 
 
 class ParsedToken(TypedDict):
@@ -54,10 +58,8 @@ def _from_token_response(text: str) -> str | None:
     if not text.startswith("{"):
         return None
     try:
-        document = json.loads(text)
+        document = loads_json(text)  # an object, since the text starts with {
     except ValueError:
-        return None
-    if not isinstance(document, dict):
         return None
     for key in TOKEN_RESPONSE_KEYS:
         value = document.get(key)
@@ -143,7 +145,7 @@ def _decode_json(raw: bytes, part: str, warnings: list[str]) -> Any:
         value = loads_json(text, object_pairs_hook=_duplicate_detector(duplicates))
     except NumberRangeError as exc:
         raise TokenFormatError(f"{part} is not valid JSON: {exc}") from None
-    except (ValueError, RecursionError):
+    except ValueError:
         raise TokenFormatError(f"{part} is not valid JSON") from None
     if duplicates:
         names = ", ".join(sorted(set(duplicates)))
@@ -185,8 +187,7 @@ def _parse_content(raw: bytes, warnings: list[str]) -> tuple[dict[str, Any] | No
         except TokenFormatError:
             warnings.append("payload looks like JSON but does not parse")
             return None, text
-        if isinstance(value, dict):
-            return value, None
+        return value, None  # JSON text that starts with { is an object
     warnings.append("payload is not a JSON object; shown as text")
     return None, text
 

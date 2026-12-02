@@ -144,7 +144,9 @@ def write_values(report: Report, names: Sequence[str]) -> None:
     values = [lookup(report, name) for name in names]
     terminal = sys.stdout.isatty()
     for value in values:
-        write_out(value_text(value, terminal=terminal))
+        # colour=True stops click removing escape sequences: a pipe gets the exact value,
+        # and a terminal gets it escaped by value_text.
+        write_out(value_text(value, terminal=terminal), colour=True)
 
 
 def present(report: Report, cfg: Config, choices: OutputChoices) -> None:
@@ -233,7 +235,9 @@ def token_options(func: Any) -> Any:
                 help="Exit with status 5 when the token is expired or not yet valid.",
             ),
             click.option("--no-summary", is_flag=True, help="Leave out the Summary section."),
-            click.option("--tz", "tz_name", metavar="ZONE", help=ZONE_HELP.capitalize() + "."),
+            click.option(
+                "--tz", "tz_name", metavar="ZONE", help=f"{ZONE_HELP[:1].upper()}{ZONE_HELP[1:]}."
+            ),
             click.option(
                 "--no-colour", "--no-color", "no_colour", is_flag=True, help="Disable colour."
             ),

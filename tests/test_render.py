@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from jwtscope.config import Config
+from jwtscope.config import Config, load_config
 from jwtscope.render import escape_control, render_json, render_text, use_colour
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
@@ -91,9 +91,7 @@ def test_expired_and_not_yet_valid_status_lines(cfg: Config) -> None:
     assert "EXPIRED 1 min ago" in expired
     assert "Expired 1 min ago" in expired
     future = build(cfg, {"nbf": NOW_EPOCH + 120, "exp": NOW_EPOCH + 600})
-    assert "NOT YET VALID, becomes valid in 2 min" in render_text(
-        future, colour=False, width=100
-    )
+    assert "NOT YET VALID, becomes valid in 2 min" in render_text(future, colour=False, width=100)
 
 
 def test_out_of_range_time_is_marked(cfg: Config) -> None:
@@ -148,3 +146,152 @@ def test_verified_banner_and_checks(report: Report) -> None:
 )
 def test_use_colour(setting: str, isatty: bool, env: dict[str, str], expected: bool) -> None:
     assert use_colour(setting, isatty=isatty, env=env) is expected
+
+
+# ---- value layout ----
+
+from hypothesis import given, settings  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+
+from jwtscope.render import CUSTOM_CLAIM, TREE_DEPTH, format_value  # noqa: E402
+
+
+@pytest.mark.parametrize(
+    ("value", "lines"),
+    [
+        ("text", ["text"]),
+        ("", ['""']),
+        (5, ["5"]),
+        (1.5, ["1.5"]),
+        (True, ["true"]),
+        (None, ["null"]),
+        ([], ["[]"]),
+        ({}, ["{}"]),
+        (["a", "b"], ["a, b"]),
+        ([1, True, None], ["1, true, null"]),
+        (["a, b", "c"], ["- a, b", "- c"]),
+        ([{"a": 1}, "x"], ["- a: 1", "- x"]),
+        ({"a": [1, 2], "b": {"c": "d"}}, ["a: 1, 2", "b:", "  c: d"]),
+        ({"a": []}, ["a: []"]),
+        ([["a", "b"], ["c"]], ["- a, b", "- c"]),
+        ([[{"a": 1}]], ["- - a: 1"]),
+    ],
+)
+def test_format_value_layout(value: object, lines: list[str]) -> None:
+    assert format_value(value, 40) == lines
+
+
+def test_long_lists_put_one_member_per_line() -> None:
+    value = [f"group-{n}" for n in range(10)]
+    assert format_value(value, 30) == [f"- group-{n}" for n in range(10)]
+
+
+def test_trees_stop_at_depth_four_then_use_compact_json() -> None:
+    value = {"l1": {"l2": {"l3": {"l4": {"l5": 1}}}}}
+    assert TREE_DEPTH == 4
+    assert format_value(value, 60) == [
+        "l1:",
+        "  l2:",
+        "    l3:",
+        '      l4: {"l5":1}',
+    ]
+
+
+def test_long_names_in_trees_get_their_own_line() -> None:
+    name = "https://example.com/claims/a-very-long-namespaced-claim"
+    lines = format_value({name: "v"}, 24)
+    assert all(len(line) <= 24 for line in lines)
+    assert "".join("".join(lines).split()) == "".join(f"{name}:v".split())
+
+
+def test_format_value_escapes_control_characters() -> None:
+    assert format_value({"\x1b[31m": ["‮", "\x07"]}, 60) == ["\\u001b[31m: \\u202e, \\u0007"]
+
+
+def test_custom_claims_are_labelled_and_values_described(cfg: Config) -> None:
+    text = render_text(
+        build(cfg, {"azpacr": "2", "costCentre": 4711, "extn.dept": "x", "exp": NOW_EPOCH + 60}),
+        colour=False,
+        width=120,
+    )
+    assert "Client authentication method: certificate" in text
+    assert text.count(CUSTOM_CLAIM) == 2
+    assert "extn.dept" in text
+
+
+def test_iso_time_claims_are_dated_with_a_note(cfg: Config) -> None:
+    text = render_text(
+        build(cfg, {"auth_time": "2026-12-02T12:00:00Z", "exp": NOW_EPOCH + 60}),
+        colour=False,
+        width=120,
+    )
+    assert "Authenticated at, 1 h ago (ISO 8601 text, not a NumericDate)" in text
+
+
+def test_summary_can_be_left_out(cfg: Config) -> None:
+    report = build(cfg, {"iss": "https://accounts.google.com", "exp": NOW_EPOCH + 60})
+    assert "Summary" in render_text(report, colour=False, width=100)
+    assert "  Issuer    Google" in render_text(report, colour=False, width=100)
+    assert "  Token  " not in render_text(report, colour=False, width=100)
+    assert "Summary" not in render_text(report, colour=False, width=100, show_summary=False)
+
+
+def test_colour_dims_notes_without_touching_values(cfg: Config) -> None:
+    report = build(cfg, {"Issuer": "Issuer", "exp": NOW_EPOCH + 60})
+    text = render_text(report, colour=True, width=100)
+    assert "\x1b[2mcustom claim\x1b[0m" in text
+
+
+JSON_LEAF = (
+    st.none()
+    | st.booleans()
+    | st.integers(min_value=-(10**30), max_value=10**30)
+    | st.floats(allow_nan=False, allow_infinity=False)
+    | st.text(max_size=80)
+)
+JSON_VALUE = st.recursive(
+    JSON_LEAF,
+    lambda inner: (
+        st.lists(inner, max_size=6) | st.dictionaries(st.text(max_size=30), inner, max_size=6)
+    ),
+    max_leaves=30,
+)
+
+
+def _leaf_texts(value: object) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [text for item in value for text in _leaf_texts(item)]
+    if isinstance(value, dict):
+        return [t for k, v in value.items() for t in (k, *_leaf_texts(v))]
+    return []
+
+
+def _squeezed(text: str) -> str:
+    return "".join(text.split())
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    claims=st.dictionaries(st.text(max_size=60), JSON_VALUE, max_size=6),
+    width=st.integers(min_value=60, max_value=160),
+)
+def test_render_never_fails_truncates_or_leaks_controls(
+    claims: dict[str, object], width: int
+) -> None:
+    import unicodedata
+
+    cfg = load_config(env={})
+    report = build(cfg, claims)
+    text = render_text(report, colour=False, width=width)
+    _banner, *rest = text.split("\n")
+    assert all(len(line) <= width for line in rest), "a line is wider than the terminal"
+    assert not any(
+        unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs") for ch in text.replace("\n", "")
+    )
+    flat = _squeezed(text)
+    for leaf in [*claims, *_leaf_texts(claims)]:
+        shown = _squeezed(escape_control(leaf))
+        as_json = _squeezed(escape_control(json.dumps(leaf, ensure_ascii=False)[1:-1]))
+        assert shown in flat or as_json in flat, f"{leaf!r} is missing"

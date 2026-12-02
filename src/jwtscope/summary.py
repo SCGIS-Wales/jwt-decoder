@@ -106,10 +106,10 @@ def _user(claims: Mapping[str, Any], knowledge: Knowledge) -> str | None:
     user = _text(found[1]) if found else None
     if user is None:
         return None
-    detail = _first(claims, wanted["user_detail"])
-    detail_text = _text(detail[1]) if detail else None
-    if detail_text and detail_text != user:
-        user = f"{user} ({detail_text})"
+    details = (_text(claims.get(name)) for name in wanted["user_detail"])
+    detail = next((d for d in details if d and d != user), None)
+    if detail:
+        user = f"{user} ({detail})"
     method = _described(_first(claims, wanted["user_method"]), knowledge)
     return f"{user}, signed in with {method}" if method else user
 
@@ -139,13 +139,15 @@ def _token(
     claims: Mapping[str, Any],
     match: ProfileMatch | None,
     knowledge: Knowledge,
-) -> str:
+) -> str | None:
+    """What kind of token it is and for whom; None when neither is known."""
     kind = (match["token_kind"] if match else None) or first_kind(
         knowledge["token_kinds"], header, claims
     )
     audience = (match["audience"] if match else None) or _text(claims.get("aud"))
-    kind = kind or DEFAULT_KIND
-    return f"{kind} for {audience}" if audience else kind
+    if audience:
+        return f"{kind or DEFAULT_KIND} for {audience}"
+    return kind
 
 
 def build_summary(

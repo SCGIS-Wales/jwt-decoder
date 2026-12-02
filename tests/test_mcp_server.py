@@ -294,3 +294,33 @@ def test_inline_keys_need_exactly_one_source_within_the_limit(
     with pytest.raises(KeyMaterialError, match="above the configured limit of 64 bytes"):
         inline_keys(small, None, pem)  # type: ignore[arg-type]
     assert len(inline_keys(cfg, None, pem)["keys"]) == 1
+
+
+@pytest.mark.anyio
+async def test_verify_tool_pins_a_tenant_and_requires_claims(
+    cfg: Config, rsa_keys: KeyFiles
+) -> None:
+    tenant = "72f988bf-86f1-41af-91ab-2d7cd011db47"
+    claims = {"iss": f"https://login.microsoftonline.com/{tenant}/v2.0", "exp": FUTURE, "acct": 0}
+    token = sign(claims, rsa_keys.private, "RS256")
+    pem = rsa_keys.public_pem.read_text()
+    async with Client(build_server(cfg)) as client:
+        result = await client.call_tool(
+            "verify_jwt",
+            {
+                "token": token,
+                "public_key_pem": pem,
+                "tenant": tenant.upper(),
+                "required_claims": ["iss"],
+                "expected_claims": {"acct": 0},
+            },
+        )
+        checks = result.structured_content["signature"]["checks"]
+        assert result.structured_content["signature"]["verified"] is True
+        assert checks["iss"] == "ok"
+        assert checks["claim acct"] == "ok"
+        refused = await client.call_tool(
+            "verify_jwt", {"token": token, "public_key_pem": pem, "tenant": "contoso.com"}
+        )
+        assert refused.is_error
+        assert "'contoso.com' is not a tenant ID" in refused.content[0].text

@@ -34,12 +34,14 @@ _MIN_VALUE_WIDTH: Final = 20
 _MAX_ALIGNED_VALUE: Final = 48
 _MAX_KEY_WIDTH: Final = 24
 _MIN_TEXT: Final = 8
+_ESCAPED: Final = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
 
 
 def escape_control(text: str) -> str:
-    """Replace every Unicode control or format character with a ``\\uXXXX`` escape."""
+    """Replace every control, format, line or paragraph separator and lone surrogate
+    character with a ``\\uXXXX`` escape."""
     return "".join(
-        f"\\u{ord(ch):04x}" if unicodedata.category(ch) in ("Cc", "Cf") else ch for ch in text
+        f"\\u{ord(ch):04x}" if unicodedata.category(ch) in _ESCAPED else ch for ch in text
     )
 
 

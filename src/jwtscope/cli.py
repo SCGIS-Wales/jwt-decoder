@@ -32,6 +32,7 @@ from jwtscope.config import (
     CONFIG_FILE_NAME,
     default_config_dir,
     user_config_path,
+    write_config_file,
 )
 from jwtscope.constants import (
     APP_NAME,
@@ -204,7 +205,27 @@ def mcp_command(
 
 @cli.group("config")
 def config_group() -> None:
-    """Show the effective configuration or its location."""
+    """Create, show or locate the configuration file."""
+
+
+def _config_location() -> Path:
+    return user_config_path(os.environ) or default_config_dir() / CONFIG_FILE_NAME
+
+
+@config_group.command("init")
+@click.option(
+    "--path",
+    "target",
+    type=click.Path(path_type=Path, dir_okay=False),
+    help="Write here instead of the user configuration file.",
+)
+@click.option("--force", is_flag=True, help="Replace a file that already exists.")
+def config_init(target: Path | None, force: bool) -> None:
+    """Write a commented configuration file that only you can read."""
+    path = target or _config_location()
+    write_config_file(path, force=force)
+    write_out(str(path))
+    click.echo("(written; remove the # in front of a setting to change it)", err=True)
 
 
 @config_group.command("show")
@@ -218,7 +239,7 @@ def config_show(config_path: Path | None) -> None:
 @config_group.command("path")
 def config_path_command() -> None:
     """Print the location of the user configuration file."""
-    path = user_config_path(os.environ) or default_config_dir() / CONFIG_FILE_NAME
+    path = _config_location()
     state = "exists" if path.is_file() else "not present"
     write_out(str(path))
     click.echo(f"({state})", err=True)

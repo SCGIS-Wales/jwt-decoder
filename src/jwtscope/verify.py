@@ -252,7 +252,7 @@ def validate_claims(
 def _claims_of(payload: bytes) -> dict[str, Any] | None:
     try:
         value = loads_json(payload)
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except ValueError:  # includes UnicodeDecodeError and nesting too deep
         return None
     return value if isinstance(value, dict) else None
 

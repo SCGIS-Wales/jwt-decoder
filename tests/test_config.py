@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 import pytest
@@ -117,6 +118,9 @@ def test_algorithm_glossary_covers_jws_and_jwe() -> None:
         "claims:\n  dept: 5\n",
         "encode:\n  default_algorithm: none\n",
         "encode:\n  default_lifetime_seconds: -5\n",
+        "verify:\n  allowed_algorithms: RS256\n",
+        "jwe:\n  allowed_key_algorithms: RSA-OAEP\n",
+        "verify:\n  required_claims: tid\n",
         "- a\n- b\n",
         "!!python/object:os.system {}\n",
         "output: [\n",
@@ -132,3 +136,24 @@ def test_unreadable_file_is_reported(tmp_path: Path) -> None:
     directory.mkdir()
     with pytest.raises(ConfigError):
         load_config(env={"JWTSCOPE_CONFIG": str(directory)})
+
+
+def test_bad_required_claim_is_named(tmp_path: Path) -> None:
+    path = write(tmp_path, "verify:\n  required_claims: [tid, '=x']\n")
+    with pytest.raises(
+        ConfigError, match=re.escape("verify.required_claims: claim requirement '=x' has no")
+    ):
+        load_config(path, env={})
+
+
+def test_file_that_cannot_be_read_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = write(tmp_path, "output:\n  colour: never\n")
+
+    def refuse(self: Path, *args: object, **kwargs: object) -> str:
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(Path, "read_text", refuse)
+    with pytest.raises(ConfigError, match=r"cannot read configuration file .*: Permission denied"):
+        load_config(path, env={})
