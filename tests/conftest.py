@@ -130,3 +130,133 @@ def fake_subprocess(
     monkeypatch.setattr("jwtscope.inputs.shutil.which", which)
     monkeypatch.setattr("jwtscope.inputs.subprocess.run", run)
     return calls
+
+
+# ---- key material for verification tests (generated per session, never committed) ----
+
+import hashlib  # noqa: E402
+import hmac as hmac_module  # noqa: E402
+import time  # noqa: E402
+from typing import NamedTuple  # noqa: E402
+
+FUTURE = int(time.time()) + 600
+
+
+class KeyFiles(NamedTuple):
+    private: Any
+    private_pem: Path
+    public_pem: Path
+    certificate_pem: Path
+    jwks: Path
+    public_der: Path
+
+
+def _write_keys(directory: Path, private: Any, kid: str, alg: str | None = None) -> KeyFiles:
+    import datetime as dt
+
+    import jwt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ed448, ed25519
+    from cryptography.x509.oid import NameOID
+
+    directory.mkdir(parents=True, exist_ok=True)
+    public = private.public_key()
+    private_pem = directory / "private.pem"
+    private_pem.write_bytes(
+        private.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    public_pem = directory / "public.pem"
+    public_pem.write_bytes(
+        public.public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    public_der = directory / "public.der"
+    public_der.write_bytes(
+        public.public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+    )
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "jwtscope test")])
+    now = dt.datetime.now(dt.UTC)
+    digest = (
+        None
+        if isinstance(private, ed25519.Ed25519PrivateKey | ed448.Ed448PrivateKey)
+        else hashes.SHA256()
+    )
+    certificate = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(public)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(days=1))
+        .not_valid_after(now + dt.timedelta(days=1))
+        .sign(private, digest)
+    )
+    certificate_pem = directory / "cert.pem"
+    certificate_pem.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
+    algo = jwt.algorithms.get_default_algorithms()
+    family = {"k1": "RS256", "k2": "ES256", "k3": "EdDSA"}.get(kid, alg or "RS256")
+    jwk = json.loads(algo[family].to_jwk(public))
+    jwk.update({"kid": kid, "use": "sig"})
+    jwks = directory / "jwks.json"
+    jwks.write_text(
+        json.dumps({"keys": [{"kty": "oct", "k": "AAAA", "use": "enc", "kid": "x"}, jwk]}),
+        encoding="utf-8",
+    )
+    return KeyFiles(private, private_pem, public_pem, certificate_pem, jwks, public_der)
+
+
+@pytest.fixture(scope="session")
+def rsa_keys(tmp_path_factory: pytest.TempPathFactory) -> KeyFiles:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return _write_keys(tmp_path_factory.mktemp("rsa"), key, "k1")
+
+
+@pytest.fixture(scope="session")
+def other_rsa_keys(tmp_path_factory: pytest.TempPathFactory) -> KeyFiles:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    return _write_keys(tmp_path_factory.mktemp("rsa2"), key, "k9")
+
+
+@pytest.fixture(scope="session")
+def ec_keys(tmp_path_factory: pytest.TempPathFactory) -> KeyFiles:
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    return _write_keys(tmp_path_factory.mktemp("ec"), key, "k2")
+
+
+@pytest.fixture(scope="session")
+def ed25519_keys(tmp_path_factory: pytest.TempPathFactory) -> KeyFiles:
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    key = ed25519.Ed25519PrivateKey.generate()
+    return _write_keys(tmp_path_factory.mktemp("ed"), key, "k3")
+
+
+def sign(payload: dict[str, Any], key: Any, alg: str, kid: str | None = None) -> str:
+    import jwt
+
+    headers = {"kid": kid} if kid else None
+    token: str = jwt.encode(payload, key, algorithm=alg, headers=headers)
+    return token
+
+
+def hmac_forge(payload: dict[str, Any], secret: bytes, alg: str = "HS256") -> str:
+    """Build an HMAC token by hand: PyJWT refuses weak or asymmetric HMAC keys."""
+    digest = {"HS256": hashlib.sha256, "HS384": hashlib.sha384, "HS512": hashlib.sha512}[alg]
+    head = b64(json.dumps({"alg": alg, "typ": "JWT"}).encode())
+    body = b64(json.dumps(payload).encode())
+    signature = hmac_module.new(secret, f"{head}.{body}".encode(), digest).digest()
+    return f"{head}.{body}.{b64(signature)}"
