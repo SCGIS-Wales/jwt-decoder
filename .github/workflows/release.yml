@@ -4,7 +4,10 @@ name: Release
 # Merging that pull request tags the commit and creates the GitHub release; this
 # workflow then reruns the full CI on the release commit, publishes the wheel and
 # sdist that CI built and smoke tested to PyPI, and attaches them to the release
-# with checksums, an SBOM and build provenance. See RELEASING.md.
+# with checksums, an SBOM and build provenance. The attachments do not wait for
+# PyPI, so the release is complete even if the upload has to be rerun later.
+# release-please uses a GitHub App or RELEASE_TOKEN when one is set, and the
+# workflow token otherwise. See RELEASING.md.
 
 on:
   push:
@@ -23,6 +26,10 @@ jobs:
     name: Release pull request
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
@@ -38,8 +45,8 @@ jobs:
           elif [ "$HAS_TOKEN" = "true" ]; then
             echo "token=secret" >> "$GITHUB_OUTPUT"
           else
-            echo "token=none" >> "$GITHUB_OUTPUT"
-            echo "::notice::Release automation is not configured yet; see RELEASING.md"
+            echo "token=workflow" >> "$GITHUB_OUTPUT"
+            echo "::notice::Using the workflow token: CI does not start on the release pull request, but runs on the release commit before anything is published. See RELEASING.md"
           fi
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
@@ -52,11 +59,14 @@ jobs:
           permission-issues: write
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         id: release
-        if: steps.source.outputs.token != 'none'
         with:
-          token: ${{ steps.app.outputs.token || secrets.RELEASE_TOKEN }}
+          token: ${{ steps.app.outputs.token || secrets.RELEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
+      - name: Explain a refused pull request
+        if: failure() && steps.source.outputs.token == 'workflow'
+        run: |
+          echo "::error::If the log says GitHub Actions is not permitted to create or approve pull requests, turn on Settings, Actions, General, Allow GitHub Actions to create and approve pull requests, or set a release token as RELEASING.md describes"
 
   ci:
     name: CI on the release commit
@@ -93,7 +103,7 @@ jobs:
 
   assets:
     name: Attach release assets
-    needs: [release-please, pypi]
+    needs: [release-please, ci]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
