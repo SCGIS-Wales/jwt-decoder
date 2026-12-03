@@ -87,7 +87,7 @@ def check_version() -> None:
 
 def check_decode() -> None:
     result = run_jwtd(SAMPLE_TOKEN)
-    if result.returncode != 0 or "signature NOT verified" not in result.stdout:
+    if result.returncode != 0 or "signature not checked" not in result.stdout:
         raise SmokeError(f"decoding the sample token failed (exit {result.returncode})")
 
 

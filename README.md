@@ -6,7 +6,7 @@ Decode, inspect, verify, sign, encrypt and decrypt JSON Web Tokens from the comm
 $ jwtd
 Paste token, then press Enter (input hidden):
 Read 1194 characters.
-JWT  RS256  signature NOT verified (decode only)
+JWT  RS256  signature not checked (decode only)
 
 Summary
   Issuer       Microsoft Entra ID v2.0, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f
@@ -16,26 +16,26 @@ Summary
   Lifetime     1 h, issued 1 min ago, expires in 59 min
   Verify with  jwtd verify --oidc https://login.microsoftonline.com/<your tenant id>/v2.0 --aud
                <your API>
+               fill in the angle brackets with values you trust, never ones from this token
 
 Header
   typ  JWT
-  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
-  kid  entra-key-1
-  x5t  entra-key-1
+  alg  RS256        RSASSA-PKCS1-v1_5 using SHA-256
+  kid  entra-key-1  Key ID; x5t (certificate thumbprint) has the same value
 
 Claims
   aud         api://orders                                      Audience
   iss         https://login.microsoftonline.com/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/v2.0  Issuer
-  iat         1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
-  nbf         1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
-  exp         1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  iat         1796216340  2026-12-02 12:59:00 UTC  Issued at, 1 min ago
+  nbf         1796216340  2026-12-02 12:59:00 UTC  Not before, 1 min ago
+  exp         1796219940  2026-12-02 13:59:00 UTC  Expires in 59 min
   aio         E2RgYPhpZ3l1cmVkU2Vzc2lvbkRhdGE=                  Session data (internal)
   azp         3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Authorized party
   azpacr      2  Client authentication method: certificate
   idtyp       app  Token type (application or user): application only, no user
   oid         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Object identifier
   rh          0.ARoAQ29udG9zbw.                                 Refresh hint (internal)
-  roles       Orders.Read.All, Orders.Write                     Roles
+  roles       Orders.Read.All, Orders.Write                     Roles, 2 values
   sub         6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5              Subject
   tid         8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f              Tenant identifier
   uti         c3VwZXJ1bmlxdWU                                   Token identifier (internal)
@@ -168,7 +168,8 @@ given. Other options: `--secret-encoding [utf8|base64|base64url|hex]`, `--alg AL
 `--tenant TENANT_ID` (repeatable; accepts that tenant's Microsoft Entra ID issuers, v1.0,
 v2.0 and the national clouds), `--require-claim CLAIM` (repeatable; `NAME`, `NAME=TEXT` or
 `NAME:=JSON`, added to `verify.required_claims`),
-`--leeway SECONDS` (default 0), `--ignore-exp`, `--decrypt-key FILE` (repeatable) and
+`--leeway SECONDS` (clock difference allowed with the issuer; default 60, from
+`verify.leeway_seconds`), `--ignore-exp`, `--decrypt-key FILE` (repeatable) and
 `--decrypt-password-env NAME` for encrypted tokens, plus every `decode` option. The algorithm
 is derived from the key type, so a token cannot choose HS256 against an RSA key. Verification
 takes public keys and certificates only: a file holding a private key is refused. On failure the report is still printed, headed "verification FAILED" with the
@@ -193,7 +194,14 @@ be that issuer, or the `access_token_issuer` an AD FS document also names. The E
 or `--iss` with them. Where a document names an issuer other than its own address (Entra ID
 v1.0, Azure AD B2C user flows), `--oidc` refuses it and the message gives its `jwks_uri` for
 `--jwks-url`; pin the issuer with `--iss` or `--tenant` then. Each profile's "Verify with"
-row shows the right command, with placeholders for your own values.
+row shows the right command, with placeholders for your own values. `decode` never checks a
+signature, and the placeholders are deliberate: a forged token can name any issuer, tenant or
+audience, so the values that decide trust must come from you, never from the token.
+
+Clocks differ a little between an issuer and your computer. Decode and verify both allow
+`verify.leeway_seconds` (60 by default), so a token issued a few seconds "in the future" reads
+as issued just now, and Status explains the difference instead of calling the token not yet
+valid. Use `--leeway 0` to check times strictly.
 
 * **Transport:** HTTPS only, also for redirects (at most three). Certificates are checked
   against the operating system's trust store, which is where corporate TLS inspection
@@ -341,7 +349,7 @@ limits:
   max_fetch_bytes: 1048576  # largest discovery document or key set accepted
 time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
-  leeway_seconds: 0
+  leeway_seconds: 60      # clock difference allowed with the issuer, for decode and verify
   require_exp: true
   enforce_minimum_key_length: true
   allowed_algorithms:

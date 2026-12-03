@@ -21,7 +21,7 @@ def write(tmp_path: Path, text: str) -> Path:
 
 def test_defaults_are_safe() -> None:
     cfg = load_config(env={})
-    assert cfg["verify"]["leeway_seconds"] == 0
+    assert cfg["verify"]["leeway_seconds"] == 60  # small clock skew, as common verifiers allow
     assert cfg["verify"]["enforce_minimum_key_length"] is True
     assert cfg["limits"]["max_token_bytes"] == 65536
     assert "none" not in cfg["verify"]["allowed_algorithms"]

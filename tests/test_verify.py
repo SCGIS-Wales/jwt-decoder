@@ -87,25 +87,46 @@ def test_issuer_trailing_slash_reason(cfg: Config) -> None:
 @pytest.mark.parametrize(
     ("claims", "choices", "check", "result"),
     [
-        ({"exp": STAMP}, {}, "exp", "failed: token expired at 2027-01-15T08:00:00+00:00"),
+        (
+            {"exp": STAMP},
+            {"leeway_seconds": 0},
+            "exp",
+            "failed: token expired at 2027-01-15T08:00:00+00:00",
+        ),
+        ({"exp": STAMP - 61}, {}, "exp", "failed: token expired at 2027-01-15T07:58:59+00:00"),
+        ({"exp": STAMP - 30}, {}, "exp", "ok"),
         ({"exp": STAMP - 5}, {"leeway_seconds": 10}, "exp", "ok"),
         ({"exp": "soon"}, {}, "exp", "failed: exp is not a number"),
         ({}, {}, "exp", "failed: required claim exp is missing"),
         ({}, {"ignore_exp": True}, "exp", "not checked"),
         (
             {"exp": 1, "nbf": STAMP + 1},
-            {},
+            {"leeway_seconds": 0},
             "nbf",
             "failed: token not yet valid; valid from 2027-01-15T08:00:01+00:00",
         ),
+        (
+            {"nbf": STAMP + 61},
+            {},
+            "nbf",
+            "failed: token not yet valid; valid from 2027-01-15T08:01:01+00:00",
+        ),
+        ({"nbf": STAMP + 30}, {}, "nbf", "ok"),
         ({"nbf": STAMP}, {}, "nbf", "ok"),
         ({"nbf": True}, {}, "nbf", "failed: nbf is not a number"),
         (
             {"iat": STAMP + 60},
-            {},
+            {"leeway_seconds": 0},
             "iat",
             "failed: token was issued in the future, at 2027-01-15T08:01:00+00:00",
         ),
+        (
+            {"iat": STAMP + 61},
+            {},
+            "iat",
+            "failed: token was issued in the future, at 2027-01-15T08:01:01+00:00",
+        ),
+        ({"iat": STAMP + 24}, {}, "iat", "ok"),
         ({"iat": STAMP + 5}, {"leeway_seconds": 10}, "iat", "ok"),
         ({"iat": [1]}, {}, "iat", "failed: iat is not a number"),
         ({"aud": ["a", "b"]}, {"audiences": ["b"]}, "aud", "ok"),
@@ -171,7 +192,7 @@ def test_options_follow_the_configuration(cfg: Config) -> None:
     options = _options(cfg, algorithms=["PS256", "RS256"], audiences=["a", "a", "b"])
     assert options["allowed_algorithms"] == ["RS256", "PS256"]
     assert options["audiences"] == ["a", "b"]
-    assert options["leeway_seconds"] == 0
+    assert options["leeway_seconds"] == 60
     with pytest.raises(KeyMaterialError, match="none of the requested algorithms"):
         _options(cfg, algorithms=["XX"])
     with pytest.raises(KeyMaterialError, match="leeway must be zero or more"):
@@ -326,10 +347,27 @@ def test_wrong_key_fails_but_still_shows_claims(
     assert "verification failed: signature does not match" in captured.err
 
 
-def test_expiry_has_no_hidden_leeway(rsa_keys: KeyFiles) -> None:
-    token = sign({"exp": int(time.time()) - 5}, rsa_keys.private, "RS256")
-    assert main(["verify", token, "--key", str(rsa_keys.public_pem)]) == EXIT_VERIFY_FAILED
-    assert main(["verify", token, "--key", str(rsa_keys.public_pem), "--leeway", "30"]) == EXIT_OK
+def test_expiry_allows_only_the_configured_leeway(rsa_keys: KeyFiles) -> None:
+    key = str(rsa_keys.public_pem)
+    recent = sign({"exp": int(time.time()) - 5}, rsa_keys.private, "RS256")
+    assert main(["verify", recent, "--key", key]) == EXIT_OK
+    assert main(["verify", recent, "--key", key, "--leeway", "0"]) == EXIT_VERIFY_FAILED
+    old = sign({"exp": int(time.time()) - 120}, rsa_keys.private, "RS256")
+    assert main(["verify", old, "--key", key]) == EXIT_VERIFY_FAILED
+    assert main(["verify", old, "--key", key, "--leeway", "300"]) == EXIT_OK
+
+
+def test_leeway_option_also_judges_the_status(
+    rsa_keys: KeyFiles, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ahead = int(time.time()) + 90
+    token = sign({"iat": ahead, "nbf": ahead, "exp": ahead + 600}, rsa_keys.private, "RS256")
+    key = str(rsa_keys.public_pem)
+    assert main(["verify", token, "--key", key, "--leeway", "120", "--json"]) == EXIT_OK
+    status = json.loads(capsys.readouterr().out)["status"]
+    assert status["state"] == "active"
+    assert status["leeway_seconds"] == 120
+    assert 0 < status["clock_ahead_seconds"] <= 90
 
 
 def test_audiences_and_issuers_are_repeatable(

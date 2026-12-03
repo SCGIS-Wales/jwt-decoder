@@ -35,6 +35,7 @@ from jwtscope.config import (
     KEY_MANAGEMENT_ALGORITHMS,
     SIGNING_ALGORITHMS,
     Config,
+    with_leeway,
 )
 from jwtscope.constants import EXIT_OK, EXIT_VERIFY_FAILED
 from jwtscope.errors import ConfigError, TokenFormatError, VerificationError
@@ -321,7 +322,10 @@ def _fail(detail: str) -> int:
     "words of a claim such as scp) or NAME:=JSON (equal as JSON). Repeatable.",
 )
 @click.option(
-    "--leeway", type=click.IntRange(min=0), metavar="SECONDS", help="Clock skew allowance."
+    "--leeway",
+    type=click.IntRange(min=0),
+    metavar="SECONDS",
+    help="Clock difference allowed with the issuer (default verify.leeway_seconds, 60).",
 )
 @click.option("--ignore-exp", is_flag=True, help="Do not require or check exp.")
 @click.option(
@@ -370,6 +374,8 @@ def verify(
     from jwtscope.config import load_knowledge
 
     cfg = load_cfg(config_path)
+    if leeway is not None:
+        cfg = with_leeway(cfg, leeway)
     wanted = [canonical(a, SIGNING_ALGORITHMS) for a in algs]
     if wanted and not set(wanted) & set(cfg["verify"]["allowed_algorithms"]):
         raise click.UsageError("none of the --alg values is in verify.allowed_algorithms")

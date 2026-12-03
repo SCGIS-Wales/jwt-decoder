@@ -1,4 +1,4 @@
-JWT  RS256  signature NOT verified (decode only)
+JWT  RS256  signature not checked (decode only)
 
 Summary
   Issuer       AD FS at adfs.contoso.com (2012 R2 style: x5t header, no kid)
@@ -10,6 +10,7 @@ Summary
   Note         AD FS 2012 R2 sends auth_time as ISO 8601 text, not as a NumericDate
   Verify with  export the token signing certificate from your AD FS farm, then jwtd verify --key
                adfs-signing.cer --aud microsoft:identityserver:<your relying party id>
+               fill in the angle brackets with values you trust, never ones from this token
 
 Header
   typ  JWT
@@ -19,12 +20,12 @@ Header
 Claims
   aud                       microsoft:identityserver:https://api.contoso.com/orders  Audience
   iss                       http://adfs.contoso.com/adfs/services/trust       Issuer
-  iat                       1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
-  exp                       1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  iat                       1796216340  2026-12-02 12:59:00 UTC  Issued at, 1 min ago
+  exp                       1796219940  2026-12-02 13:59:00 UTC  Expires in 59 min
   upn                       alice@contoso.com                                 User principal name
   http://schemas.microsoft.com/ws/2008/06/identity/claims/windowsaccountname
                             CONTOSO\alice                                     Windows account name
-  group                     Domain Users, Order Admins                        Groups
+  group                     Domain Users, Order Admins                        Groups, 2 values
   auth_time                 2026-12-02T11:59:00.000Z
                             Authenticated at, 1 h 1 min ago (ISO 8601 text, not a NumericDate)
   authmethod                urn:oasis:names:tc:SAML:2.0:ac:classes:PasswordProtectedTransport

@@ -76,7 +76,7 @@ def test_text_report_shows_both_layers(
     assert main(["decrypt", _nested(recipient), "--key", str(recipient_pem), "--no-colour"]) == 0
     out = capsys.readouterr().out
     assert out.splitlines()[0] == (
-        "JWE  RSA-OAEP-256 A256GCM  decrypted, inner signature NOT verified"
+        "JWE  RSA-OAEP-256 A256GCM  decrypted, inner signature not checked"
     )
     for heading in ("Header", "Encryption", "Inner header", "Claims", "Status"):
         assert f"\n{heading}\n" in f"\n{out}"

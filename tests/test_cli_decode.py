@@ -37,7 +37,7 @@ def test_normalize_argv(argv: list[str], expected: list[str]) -> None:
 def test_bare_token_is_decoded(token: str, capsys: pytest.CaptureFixture[str]) -> None:
     assert main([token]) == EXIT_OK
     out = capsys.readouterr().out
-    assert "signature NOT verified" in out
+    assert "signature not checked (decode only)" in out
     assert "https://issuer.example" in out
 
 
@@ -112,7 +112,7 @@ def test_interrupt_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_config_show_prints_effective_yaml(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["config", "show"]) == EXIT_OK
-    assert yaml.safe_load(capsys.readouterr().out)["verify"]["leeway_seconds"] == 0
+    assert yaml.safe_load(capsys.readouterr().out)["verify"]["leeway_seconds"] == 60
 
 
 def test_config_path_prints_a_location(capsys: pytest.CaptureFixture[str]) -> None:

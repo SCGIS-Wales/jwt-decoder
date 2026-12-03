@@ -4,7 +4,15 @@ import re
 import pytest
 
 from jwtscope.config import Config, load_config
-from jwtscope.render import _fill, escape_control, render_json, render_text, use_colour
+from jwtscope.render import (
+    VERIFY_NOTE,
+    _fill,
+    escape_control,
+    readable_time,
+    render_json,
+    render_text,
+    use_colour,
+)
 from jwtscope.report import Report, build_report
 from jwtscope.tokens import parse_token
 
@@ -37,7 +45,7 @@ def test_json_key_order_is_stable(report: Report) -> None:
 
 def test_text_states_verification_and_expiry(report: Report) -> None:
     text = render_text(report, colour=False, width=100)
-    assert text.splitlines()[0].endswith("signature NOT verified (decode only)")
+    assert text.splitlines()[0].endswith("signature not checked (decode only)")
     assert "Issuer" in text
     assert "ACTIVE, expires in 58 min" in text
     assert "RSASSA-PKCS1-v1_5" in text
@@ -310,3 +318,81 @@ def test_wrapping_keeps_placeholders_whole() -> None:
 def test_wrapping_leaves_text_with_the_glue_character_alone() -> None:
     text = "a\x1fb <c d>"
     assert " ".join(_fill(text, 80)) == text
+
+
+def _with_header(cfg: Config, header: dict[str, object], claims: dict[str, object]) -> Report:
+    parsed = parse_token(make_token({"alg": "RS256", **header}, claims), 65536)
+    return build_report(parsed, cfg, NOW, NOW.tzinfo)  # type: ignore[arg-type]
+
+
+def test_small_clock_skew_is_explained_not_flagged(cfg: Config) -> None:
+    ahead = NOW_EPOCH + 24
+    report = build(cfg, {"iat": ahead, "nbf": ahead, "exp": ahead + 3600})
+    text = render_text(report, colour=False, width=120)
+    assert "NOT YET VALID" not in text
+    assert "ACTIVE, expires in 1 h 24 s" in text
+    assert "issued 24 s ahead of this computer's clock, within the 1 min allowance" in text
+    assert "Issued at, just now" in text
+    assert "Warnings" not in text
+
+
+def test_clock_note_is_absent_without_skew(report: Report) -> None:
+    assert "ahead of this computer's clock" not in render_text(report, colour=False, width=120)
+
+
+def test_unchecked_signature_is_a_caution_not_an_alarm(report: Report) -> None:
+    banner = render_text(report, colour=True, width=100).splitlines()[0]
+    assert "\x1b[33m" in banner  # yellow
+    assert "\x1b[31m" not in banner  # never red for a plain decode
+
+
+def test_list_claims_show_their_label_and_count_on_the_first_line(cfg: Config) -> None:
+    groups = [f"group-{n:02d}" for n in range(1, 20)]
+    report = build(cfg, {"groups": groups, "exp": NOW_EPOCH + 600})
+    lines = render_text(report, colour=False, width=100).splitlines()
+    first = next(line for line in lines if line.lstrip().startswith("groups"))
+    assert "group-01" in first
+    assert first.rstrip().endswith("Groups, 19 values")
+    assert sum("group-" in line for line in lines) == 19
+
+
+def test_equal_kid_and_x5t_are_shown_once(cfg: Config) -> None:
+    report = _with_header(cfg, {"x5t": "thumb", "kid": "thumb"}, {"exp": NOW_EPOCH + 600})
+    header = render_text(report, colour=False, width=100).split("Claims")[0]
+    assert "x5t  thumb" not in header
+    assert re.search(
+        r"kid  thumb  Key ID; x5t \(certificate thumbprint\) has the same value", header
+    )
+    assert report["header"]["x5t"] == "thumb"  # the report itself keeps every member
+
+
+def test_different_kid_and_x5t_are_both_shown(cfg: Config) -> None:
+    report = _with_header(cfg, {"x5t": "thumb", "kid": "key-1"}, {"exp": NOW_EPOCH + 600})
+    header = render_text(report, colour=False, width=100).split("Claims")[0]
+    assert "x5t  thumb" in header
+    assert "has the same value" not in header
+
+
+@pytest.mark.parametrize(
+    ("iso", "text"),
+    [
+        ("2026-12-03T09:45:02+00:00", "2026-12-03 09:45:02 UTC"),
+        ("2026-12-03T09:45:02.501000+00:00", "2026-12-03 09:45:02 UTC"),
+        ("2026-07-03T10:45:02+01:00", "2026-07-03 10:45:02 +01:00"),
+    ],
+)
+def test_readable_time(iso: str, text: str) -> None:
+    assert readable_time(iso) == text
+
+
+def test_verify_hint_with_placeholders_says_where_values_come_from(cfg: Config) -> None:
+    claims = {
+        "iss": "http://adfs.example.com/adfs/services/trust",
+        "aud": "https://api.example.com",
+        "exp": NOW_EPOCH + 600,
+    }
+    report = _with_header(cfg, {"kid": "k"}, claims)
+    text = render_text(report, colour=False, width=120)
+    assert "jwtd verify --oidc https://<your AD FS host>/adfs" in text
+    assert VERIFY_NOTE in text
+    assert "adfs.example.com/adfs --aud" not in text  # never filled in from the token

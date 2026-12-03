@@ -443,6 +443,15 @@ def write_config_file(path: Path, *, force: bool = False) -> None:
     path.chmod(PRIVATE_FILE_MODE)
 
 
+def with_leeway(cfg: Config, seconds: int) -> Config:
+    """``cfg`` with ``verify.leeway_seconds`` set to ``seconds``; ``cfg`` is unchanged."""
+    verify = cfg["verify"].copy()
+    verify["leeway_seconds"] = seconds
+    changed = cfg.copy()
+    changed["verify"] = verify
+    return changed
+
+
 def load_claim_glossary(cfg: Config) -> dict[str, str]:
     """Return claim labels: the packaged glossary with ``cfg['claims']`` merged over it."""
     packaged = cast(dict[str, str], _read_packaged("claims.yaml"))
