@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.1.0](https://github.com/SCGIS-Wales/jwt-decoder/compare/v1.0.0...v1.1.0) (2026-12-03)
+
+
+### Features
+
+* allow clock skew and make decoded output friendlier ([#14](https://github.com/SCGIS-Wales/jwt-decoder/issues/14)) ([505398f](https://github.com/SCGIS-Wales/jwt-decoder/commit/505398f736eefb237f3dc05c011ddfcefaf4cfd4))
+
+
+### Bug Fixes
+
+* accept older dependency versions so installs do not force upgrades ([505398f](https://github.com/SCGIS-Wales/jwt-decoder/commit/505398f736eefb237f3dc05c011ddfcefaf4cfd4))
+
 ## [1.0.0](https://github.com/SCGIS-Wales/jwt-decoder/compare/v0.1.0...v1.0.0) (2026-12-03)
 
 
