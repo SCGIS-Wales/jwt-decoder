@@ -201,7 +201,8 @@ audience, so the values that decide trust must come from you, never from the tok
 Clocks differ a little between an issuer and your computer. Decode and verify both allow
 `verify.leeway_seconds` (60 by default), so a token issued a few seconds "in the future" reads
 as issued just now, and Status explains the difference instead of calling the token not yet
-valid. Use `--leeway 0` to check times strictly.
+valid. To check times strictly, pass `jwtd verify --leeway 0`, or set
+`verify.leeway_seconds: 0` in the configuration for every command.
 
 * **Transport:** HTTPS only, also for redirects (at most three). Certificates are checked
   against the operating system's trust store, which is where corporate TLS inspection
