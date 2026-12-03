@@ -26,15 +26,15 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "click>=8.5.1,<9",
-    "PyYAML>=6.0.4,<7",
-    "tzdata>=2026.6; sys_platform == 'win32'",
+    "click>=8.0.0,<9",
+    "PyYAML>=6.0.1,<7",
+    "tzdata>=2024.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
-crypto = ["joserfc>=1.8.0,<2", "cryptography>=51.0.0", "truststore>=0.10.5,<1"]
+crypto = ["joserfc>=1.7.6,<2", "cryptography>=50.0.0", "truststore>=0.10.0,<1"]
 verify = ["jwtscope[crypto]"]
-mcp = ["jwtscope[crypto]", "mcp>=2.3.0,<3"]
+mcp = ["jwtscope[crypto]", "mcp>=2.2.0,<3"]
 all = ["jwtscope[mcp]"]
 
 [project.urls]
