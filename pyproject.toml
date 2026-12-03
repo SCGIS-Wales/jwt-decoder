@@ -66,6 +66,7 @@ include = [
     "src/jwtscope",
     "tests",
     "scripts",
+    ".github/release-notes",
     "README.md",
     "LICENSE.md",
     "CHANGELOG.md",

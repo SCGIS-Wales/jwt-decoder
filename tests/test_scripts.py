@@ -165,6 +165,119 @@ def test_lock_file_version_matches_the_project_version() -> None:
     assert entry["version"] == project["version"]
 
 
+INSTALL_START = "<!-- install:start -->"
+INSTALL_END = "<!-- install:end -->"
+NOTES = "## 1.2.3\n\n### Bug Fixes\n\n* a fix\n"
+
+
+def test_release_notes_render_fills_every_placeholder() -> None:
+    script = load_script("release_notes")
+    rendered = script.render("$repository at $tag is $version", "1.2.3", "v1.2.3", "owner/repo")
+    assert rendered == "owner/repo at v1.2.3 is 1.2.3"
+
+
+def test_release_notes_refuse_an_unknown_placeholder() -> None:
+    with pytest.raises(KeyError, match="branch"):
+        load_script("release_notes").render("$version on $branch", "1.2.3", "v1.2.3", "o/r")
+
+
+@pytest.mark.parametrize("notes", [NOTES, NOTES.rstrip("\n"), NOTES + "\n\n"])
+def test_release_notes_append_the_section_after_a_blank_line(notes: str) -> None:
+    section = load_script("release_notes").with_section(notes, "### Install\n")
+    assert section == f"{NOTES}\n{INSTALL_START}\n### Install\n{INSTALL_END}\n"
+
+
+def test_release_notes_hold_only_the_section_when_empty() -> None:
+    section = load_script("release_notes").with_section("", "x")
+    assert section == f"{INSTALL_START}\nx\n{INSTALL_END}\n"
+
+
+def test_release_notes_replace_an_earlier_section() -> None:
+    script = load_script("release_notes")
+    first = script.with_section(NOTES, "old commands")
+    second = script.with_section(first + "\n", "new commands")  # gh adds a newline to the body
+    assert second == f"{NOTES}\n{INSTALL_START}\nnew commands\n{INSTALL_END}\n"
+    assert script.with_section(second, "new commands") == second
+    assert second.count(INSTALL_START) == second.count(INSTALL_END) == 1
+
+
+def test_release_notes_keep_text_after_the_section() -> None:
+    edited = f"{NOTES}\n{INSTALL_START}\nold\n{INSTALL_END}\n\nThanks to everyone.\n"
+    replaced = load_script("release_notes").with_section(edited, "new")
+    assert replaced == f"{NOTES}\n{INSTALL_START}\nnew\n{INSTALL_END}\n\nThanks to everyone.\n"
+
+
+@pytest.mark.parametrize(
+    "notes",
+    [
+        f"{NOTES}{INSTALL_START}\nno end\n",
+        f"{NOTES}{INSTALL_END}\n",
+        f"{INSTALL_END}\nswapped\n{INSTALL_START}\n",
+        f"{INSTALL_START}\none\n{INSTALL_END}\n{INSTALL_START}\ntwo\n{INSTALL_END}\n",
+    ],
+)
+def test_release_notes_refuse_broken_markers(notes: str) -> None:
+    with pytest.raises(ValueError, match="install:start"):
+        load_script("release_notes").with_section(notes, "section")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        [],
+        ["install.md", "1.2.3", "v1.2.3", "owner/repo"],
+        ["install.md", "", "v1.2.3", "owner/repo", "notes.md"],
+    ],
+)
+def test_release_notes_explain_their_usage(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert load_script("release_notes").main(argv) == 2
+    assert capsys.readouterr().err == (
+        "usage: release_notes.py TEMPLATE VERSION TAG REPOSITORY NOTES_FILE\n"
+    )
+
+
+def test_release_notes_main_prints_the_new_notes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = load_script("release_notes")
+    template = tmp_path / "install.md"
+    template.write_text("### Install\n\nuv tool install jwtscope==$version\n", encoding="utf-8")
+    notes = tmp_path / "notes.md"
+    notes.write_text(NOTES, encoding="utf-8")
+    argv = [str(template), "1.2.3", "v1.2.3", "owner/repo", str(notes)]
+    assert script.main(argv) == 0
+    out = capsys.readouterr().out
+    section = "### Install\n\nuv tool install jwtscope==1.2.3"
+    assert out == f"{NOTES}\n{INSTALL_START}\n{section}\n{INSTALL_END}\n"
+    notes.write_text(out, encoding="utf-8")
+    assert script.main(argv) == 0
+    assert capsys.readouterr().out == out
+
+
+def test_release_notes_template_gives_the_commands_for_the_version() -> None:
+    template = (ROOT / ".github" / "release-notes" / "install.md").read_text(encoding="utf-8")
+    section = load_script("release_notes").render(template, "9.8.7", "v9.8.7", "owner/repo")
+    download = "https://github.com/owner/repo/releases/download/v9.8.7"
+    for command in (
+        'uv tool install "jwtscope[all]==9.8.7"\njwtd --version\n',
+        "mkdir jwtscope-9.8.7 && cd jwtscope-9.8.7\n",
+        f"wget {download}/jwtscope-9.8.7-py3-none-any.whl\n",
+        f"wget {download}/SHA256SUMS\n",
+        "sha256sum --check --ignore-missing SHA256SUMS &&\n",
+        "shasum -a 256",
+        'uv tool install "./jwtscope-9.8.7-py3-none-any.whl[all]"\njwtd --version\n',
+        "gh attestation verify jwtscope-9.8.7-py3-none-any.whl --repo owner/repo\n",
+        'uv tool install "jwtscope[all]@latest"',
+        "uv tool upgrade jwtscope",
+        "UV_DEFAULT_INDEX",
+    ):
+        assert command in section
+    assert "$" not in section
+    assert "1.0.0" not in section
+
+
 def _entra_like(server: Server, rsa_keys: KeyFiles, issuer: str) -> None:
     key = {**idp.rsa_public_jwk(rsa_keys.private.public_key()), "kid": "k1", "use": "sig"}
     keys = Reply(200, json.dumps({"keys": [key]}).encode())

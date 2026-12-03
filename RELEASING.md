@@ -27,7 +27,8 @@ Nobody edits version numbers, tags or release notes by hand.
      publishing, with attestations;
    * attaches the wheel, the sdist, `SHA256SUMS`, a CycloneDX SBOM and the build
      provenance bundle to the GitHub release. This does not wait for PyPI, so the
-     release is complete even when the upload has to be rerun.
+     release is complete even when the upload has to be rerun;
+   * adds an Install section with the uv and wget commands for that version to the notes.
 
 ## One time setup
 

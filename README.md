@@ -49,18 +49,25 @@ Status
 ## Install
 
 ```bash
-# Install the command as an isolated tool; provides jwtd and jwtscope (decode only)
-uv tool install jwtscope
-# Or install with pip into the current environment
-pip install jwtscope
-# Add verification, signing, encryption and decryption (joserfc and cryptography)
-pip install "jwtscope[crypto]"
-# Add the MCP server as well (includes crypto)
-pip install "jwtscope[mcp]"
+# Install jwtd and jwtscope with every feature, in an environment of their own
+uv tool install "jwtscope[all]"
+# Or with pipx
+pipx install "jwtscope[all]"
+# Or with pip, inside a virtual environment you have activated
+pip install "jwtscope[all]"
 ```
 
-The base install depends only on click and PyYAML. Python 3.13 or later is required.
+Do not install into the system Python, for example with `pip install --break-system-packages`:
+it can upgrade packages that other tools pin.
+
+Python 3.13 or later is required. Without extras, jwtscope only decodes and depends only on
+click and PyYAML. `crypto` adds verification, signing, encryption and decryption (joserfc and
+cryptography), `mcp` adds the MCP server as well, and `all` includes every extra.
 `jwtscope[verify]` remains as another name for `jwtscope[crypto]`.
+
+Upgrade a uv install with `uv tool upgrade jwtscope`. Each
+[release](https://github.com/SCGIS-Wales/jwt-decoder/releases) also lists the commands to
+install exactly that version, or to download its wheel, check it and install it.
 
 ## Supported algorithms
 

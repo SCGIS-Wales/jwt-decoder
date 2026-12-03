@@ -6,6 +6,7 @@ name: Release
 # sdist that CI built and smoke tested to PyPI, and attaches them to the release
 # with checksums, an SBOM and build provenance. The attachments do not wait for
 # PyPI, so the release is complete even if the upload has to be rerun later.
+# After the attachments, it adds install commands for that version to the notes.
 # release-please uses a GitHub App or RELEASE_TOKEN when one is set, and the
 # workflow token otherwise. See RELEASING.md.
 
@@ -147,3 +148,14 @@ jobs:
         run: |
           cp "$BUNDLE" "assets/jwtscope-${TAG#v}.provenance.sigstore.json"
           gh release upload "$TAG" assets/* --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Add the install commands to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          notes="$RUNNER_TEMP/notes"
+          mkdir "$notes"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$notes/current.md"
+          python3 -I scripts/release_notes.py .github/release-notes/install.md "${TAG#v}" "$TAG" \
+            "$GITHUB_REPOSITORY" "$notes/current.md" > "$notes/new.md"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes/new.md"
