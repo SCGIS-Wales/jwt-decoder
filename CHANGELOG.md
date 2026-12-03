@@ -4,6 +4,24 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [1.0.0](https://github.com/SCGIS-Wales/jwt-decoder/compare/v0.1.0...v1.0.0) (2026-12-03)
+
+
+### ⚠ BREAKING CHANGES
+
+* JOSE layer on joserfc with JWE and post quantum signatures ([#9](https://github.com/SCGIS-Wales/jwt-decoder/issues/9))
+
+### Features
+
+* issuer profiles, custom claims and friendlier output ([#10](https://github.com/SCGIS-Wales/jwt-decoder/issues/10)) ([a98bedd](https://github.com/SCGIS-Wales/jwt-decoder/commit/a98bedd071c23832466b8a3e8396b473341b8374))
+* JOSE layer on joserfc with JWE and post quantum signatures ([#9](https://github.com/SCGIS-Wales/jwt-decoder/issues/9)) ([fbe3dd7](https://github.com/SCGIS-Wales/jwt-decoder/commit/fbe3dd7c071ba1895772dbece8e80d4de01f2265))
+* verify with keys from OpenID Connect discovery or a JWKS URL ([#11](https://github.com/SCGIS-Wales/jwt-decoder/issues/11)) ([98d37d2](https://github.com/SCGIS-Wales/jwt-decoder/commit/98d37d2f9420d7e70399d516f2a3ad83160e022a))
+
+
+### Bug Fixes
+
+* security and resilience defects ([#8](https://github.com/SCGIS-Wales/jwt-decoder/issues/8)) ([257d898](https://github.com/SCGIS-Wales/jwt-decoder/commit/257d898420658dfd29a745a2daae77a8b2cfca2f))
+
 ## [0.1.0] - 2026-12-02 (not published)
 
 First version of `jwtscope`, a Python rewrite of the Rust `jwt-cli` 6.2.0 that this
@@ -50,4 +68,3 @@ security advisories.
 ### Removed
 
 - The Rust implementation, Travis CI and AppVeyor configuration.
-
