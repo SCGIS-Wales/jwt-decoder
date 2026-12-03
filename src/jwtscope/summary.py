@@ -14,6 +14,7 @@ from jwtscope.profiles import ProfileMatch, first_kind
 SOURCE_PACKAGED: Final = "jwtscope"
 SOURCE_CONFIGURATION: Final = "configuration"
 DEFAULT_KIND: Final = "token"
+VERIFY_LABEL: Final = "Verify with"
 
 
 class SummaryRow(TypedDict):
@@ -171,6 +172,6 @@ def build_summary(
         ("Granted", _granted(claims, knowledge)),
         ("Lifetime", lifetime),
         *(("Note", note) for note in (match["notes"] if match else [])),
-        ("Verify with", match["verify_hint"] if match else None),
+        (VERIFY_LABEL, match["verify_hint"] if match else None),
     ]
     return [SummaryRow(label=label, text=text) for label, text in rows if text]

@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 import click
 
 from jwtscope import __version__
-from jwtscope.config import Config, load_knowledge
+from jwtscope.config import Config, load_knowledge, with_leeway
 from jwtscope.constants import APP_NAME
 from jwtscope.errors import ConfigError, JwtScopeError, KeyMaterialError, TokenFormatError
 from jwtscope.inputs import read_clipboard
@@ -173,6 +173,8 @@ def verify_report(
     an allowed discovery document or JWKS URL."""
     from jwtscope import verify as verifier
 
+    if leeway_seconds is not None:
+        cfg = with_leeway(cfg, verifier.checked_leeway(leeway_seconds))
     report = decode_report(token, cfg["output"]["timezone"], cfg)
     if report["kind"] == "jwe":
         raise KeyMaterialError("token is encrypted (JWE); it cannot be verified here")

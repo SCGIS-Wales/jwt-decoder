@@ -37,7 +37,12 @@ def test_humanize_delta(seconds: int, text: str) -> None:
 
 def test_active_token(cfg: Config) -> None:
     report = build(cfg, {"exp": NOW_EPOCH + 3480})
-    assert report["status"] == {"state": "active", "seconds_to_expiry": 3480}
+    assert report["status"] == {
+        "state": "active",
+        "seconds_to_expiry": 3480,
+        "clock_ahead_seconds": None,
+        "leeway_seconds": 60,
+    }
     assert report["times"]["exp"]["iso"] == "2026-12-02T13:58:00+00:00"
     assert report["times"]["exp"]["relative"] == "in 58 min"
     assert report["signature"] == {
@@ -64,13 +69,40 @@ def test_expiry_at_now_is_expired(cfg: Config) -> None:
 
 
 def test_not_yet_valid_token(cfg: Config) -> None:
-    report = build(cfg, {"nbf": NOW_EPOCH + 60, "exp": NOW_EPOCH + 600})
+    report = build(cfg, {"nbf": NOW_EPOCH + 61, "exp": NOW_EPOCH + 600})
     assert report["status"]["state"] == "not_yet_valid"
+    assert report["status"]["clock_ahead_seconds"] is None
+
+
+def test_small_clock_skew_is_not_an_error(cfg: Config) -> None:
+    issued = NOW_EPOCH + 24
+    claims = {"iat": issued, "nbf": issued, "exp": issued + 3600, "auth_time": issued}
+    report = build(cfg, claims)
+    assert report["status"]["state"] == "active"
+    assert report["status"]["clock_ahead_seconds"] == 24
+    assert report["status"]["leeway_seconds"] == 60
+    assert {report["times"][n]["relative"] for n in ("iat", "nbf", "auth_time")} == {"just now"}
+    assert report["times"]["exp"]["relative"] == "in 1 h 24 s"
+    assert not any("iat" in w for w in report["warnings"])
+    assert lifetime_text(report["times"]) == "1 h, issued just now, expires in 1 h 24 s"
+
+
+def test_no_leeway_reports_skew_as_it_is(cfg: Config) -> None:
+    strict = {**cfg, "verify": {**cfg["verify"], "leeway_seconds": 0}}
+    report = build(strict, {"iat": NOW_EPOCH + 24, "nbf": NOW_EPOCH + 24, "exp": NOW_EPOCH + 600})  # type: ignore[arg-type]
+    assert report["status"]["state"] == "not_yet_valid"
+    assert report["times"]["iat"]["relative"] == "in 24 s"
+    assert "iat is in the future (in 24 s); the issuer's clock may be ahead" in report["warnings"]
 
 
 def test_token_without_expiry(cfg: Config) -> None:
     report = build(cfg, {"sub": "a"})
-    assert report["status"] == {"state": "no_expiry", "seconds_to_expiry": None}
+    assert report["status"] == {
+        "state": "no_expiry",
+        "seconds_to_expiry": None,
+        "clock_ahead_seconds": None,
+        "leeway_seconds": 60,
+    }
     assert any("no exp" in w for w in report["warnings"])
 
 
@@ -185,12 +217,20 @@ def test_iso_text_without_a_time_zone_is_not_dated(cfg: Config) -> None:
 
 def test_iat_in_the_future_is_flagged(cfg: Config) -> None:
     report = build(cfg, {"iat": NOW_EPOCH + 300, "exp": NOW_EPOCH + 600})
-    assert "iat is in the future (in 5 min); the issuer's clock may be ahead" in report["warnings"]
+    assert (
+        "iat is in the future (in 5 min), beyond the 1 min clock allowance; "
+        "the issuer's clock may be ahead"
+    ) in report["warnings"]
 
 
 def test_exp_beyond_any_date_leaves_the_status_unknown(cfg: Config) -> None:
     report = build(cfg, {"exp": 10**400})
-    assert report["status"] == {"state": "unknown", "seconds_to_expiry": None}
+    assert report["status"] == {
+        "state": "unknown",
+        "seconds_to_expiry": None,
+        "clock_ahead_seconds": None,
+        "leeway_seconds": 60,
+    }
 
 
 @pytest.mark.parametrize(

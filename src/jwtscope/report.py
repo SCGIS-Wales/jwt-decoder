@@ -25,6 +25,10 @@ NOT_CHECKED: Final = "not checked"
 OK: Final = "ok"
 
 _UNITS: Final = (("d", 86400), ("h", 3600), ("min", 60), ("s", 1))
+# Moments a token names in its own past. One that lies ahead of this computer's clock by no
+# more than the allowance (verify.leeway_seconds) is clock skew, so it reads "just now".
+_ISSUE_TIMES: Final = frozenset(("iat", "nbf", "auth_time"))
+JUST_NOW: Final = "just now"
 
 State = Literal["active", "expired", "not_yet_valid", "no_expiry", "unknown"]
 SignatureState = Literal["not_checked", "verified", "failed"]
@@ -38,8 +42,13 @@ class TimeInfo(TypedDict):
 
 
 class TokenStatus(TypedDict):
+    """The token's state. ``clock_ahead_seconds`` is how far its iat or nbf lies ahead of
+    this computer's clock, when that is within the allowance ``leeway_seconds``."""
+
     state: State
     seconds_to_expiry: int | None
+    clock_ahead_seconds: int | None
+    leeway_seconds: int
 
 
 class SignatureInfo(TypedDict):
@@ -159,10 +168,17 @@ def _from_iso_text(value: str, now: datetime, tz: tzinfo) -> TimeInfo | None:
     return None if info is None else {**info, "note": ISO_TEXT_NOTE}
 
 
+def _within_allowance(info: TimeInfo, stamp: float, leeway: int) -> bool:
+    """True when a dated moment lies ahead of ``stamp`` by no more than ``leeway`` seconds."""
+    return info["iso"] is not None and 0 < info["epoch"] - stamp <= leeway
+
+
 def analyse_times(
-    claims: Mapping[str, Any], names: list[str], now: datetime, tz: tzinfo
+    claims: Mapping[str, Any], names: list[str], now: datetime, tz: tzinfo, *, leeway: int = 0
 ) -> tuple[dict[str, TimeInfo], list[str]]:
-    """Describe each configured time claim present in ``claims``."""
+    """Describe each configured time claim present in ``claims``. An issue time ahead of
+    ``now`` by at most ``leeway`` seconds is clock skew and reads ``just now``."""
+    stamp = now.timestamp()
     times: dict[str, TimeInfo] = {}
     warnings: list[str] = []
     for name in names:
@@ -183,10 +199,14 @@ def analyse_times(
             times[name] = TimeInfo(epoch=value, iso=None, relative=None, note=None)
             continue
         times[name] = info
+    for name in _ISSUE_TIMES & times.keys():
+        if _within_allowance(times[name], stamp, leeway):
+            times[name] = {**times[name], "relative": JUST_NOW}
     issued = times.get("iat")
-    if issued is not None and issued["iso"] is not None and issued["epoch"] > now.timestamp():
+    if issued is not None and issued["iso"] is not None and issued["epoch"] > stamp + leeway:
+        beyond = f", beyond the {humanize_delta(leeway)} clock allowance" if leeway else ""
         warnings.append(
-            f"iat is in the future ({issued['relative']}); the issuer's clock may be ahead"
+            f"iat is in the future ({issued['relative']}){beyond}; the issuer's clock may be ahead"
         )
     return times, warnings
 
@@ -213,22 +233,44 @@ def _seconds_between(value: int | float, stamp: float) -> int | None:
         return None
 
 
-def token_status(claims: Mapping[str, Any] | None, now: datetime) -> tuple[TokenStatus, list[str]]:
-    """Work out whether a token is active, expired, not yet valid or without expiry."""
+def clock_ahead(claims: Mapping[str, Any], stamp: float, leeway: int) -> int | None:
+    """Whole seconds by which iat or nbf lies ahead of ``stamp``, when within ``leeway``."""
+    ahead = [
+        int(value - stamp)
+        for name in ("iat", "nbf")
+        if _is_number(value := claims.get(name)) and 0 < value - stamp <= leeway
+    ]
+    return max(ahead, default=None)
+
+
+def token_status(
+    claims: Mapping[str, Any] | None, now: datetime, leeway: int = 0
+) -> tuple[TokenStatus, list[str]]:
+    """Work out whether a token is active, expired, not yet valid or without expiry.
+
+    A not before time at most ``leeway`` seconds ahead is clock skew: the token is valid,
+    as every verifier that allows that much skew will find. Expiry is reported as it is.
+    """
+
+    def status(state: State, seconds: int | None, ahead: int | None = None) -> TokenStatus:
+        return TokenStatus(
+            state=state, seconds_to_expiry=seconds, clock_ahead_seconds=ahead, leeway_seconds=leeway
+        )
+
     if claims is None:
-        return TokenStatus(state="unknown", seconds_to_expiry=None), []
+        return status("unknown", None), []
     stamp = now.timestamp()
     nbf, exp = claims.get("nbf"), claims.get("exp")
     seconds = _seconds_between(exp, stamp) if _is_number(exp) else None
-    if _is_number(nbf) and nbf > stamp:
-        return TokenStatus(state="not_yet_valid", seconds_to_expiry=seconds), []
+    if _is_number(nbf) and nbf > stamp + leeway:
+        return status("not_yet_valid", seconds), []
+    ahead = clock_ahead(claims, stamp, leeway)
     if seconds is not None:
-        state: State = "expired" if seconds <= 0 else "active"
-        return TokenStatus(state=state, seconds_to_expiry=seconds), []
+        return status("expired" if seconds <= 0 else "active", seconds, ahead), []
     if "exp" in claims:
-        return TokenStatus(state="unknown", seconds_to_expiry=None), []
+        return status("unknown", None, ahead), []
     warning = "token has no exp claim; it never expires on its own"
-    return TokenStatus(state="no_expiry", seconds_to_expiry=None), [warning]
+    return status("no_expiry", None, ahead), [warning]
 
 
 def describe_algorithm(
@@ -307,11 +349,12 @@ def _assemble(
     warnings: list[str],
 ) -> Report:
     claims = parsed["payload"]
+    leeway = cfg["verify"]["leeway_seconds"]
     times: dict[str, TimeInfo] = {}
     if claims is not None:
-        times, time_warnings = analyse_times(claims, cfg["time_claims"], now, tz)
+        times, time_warnings = analyse_times(claims, cfg["time_claims"], now, tz, leeway=leeway)
         warnings.extend(time_warnings)
-    status, status_warnings = token_status(claims, now)
+    status, status_warnings = token_status(claims, now, leeway)
     warnings.extend(status_warnings)
     match = match_profile(knowledge["profiles"], signed_header, claims)
     summary = build_summary(signed_header, claims, match, knowledge, lifetime=lifetime_text(times))

@@ -56,7 +56,9 @@
   },
   "status": {
     "state": "active",
-    "seconds_to_expiry": 3540
+    "seconds_to_expiry": 3540,
+    "clock_ahead_seconds": null,
+    "leeway_seconds": 60
   },
   "signature": {
     "present": true,

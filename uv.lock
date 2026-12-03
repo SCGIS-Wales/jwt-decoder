@@ -775,16 +775,16 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "click", specifier = ">=8.5.1,<9" },
-    { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=51.0.0" },
-    { name = "joserfc", marker = "extra == 'crypto'", specifier = ">=1.8.0,<2" },
+    { name = "click", specifier = ">=8.0.0,<9" },
+    { name = "cryptography", marker = "extra == 'crypto'", specifier = ">=50.0.0" },
+    { name = "joserfc", marker = "extra == 'crypto'", specifier = ">=1.7.6,<2" },
     { name = "jwtscope", extras = ["crypto"], marker = "extra == 'mcp'" },
     { name = "jwtscope", extras = ["crypto"], marker = "extra == 'verify'" },
     { name = "jwtscope", extras = ["mcp"], marker = "extra == 'all'" },
-    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.3.0,<3" },
-    { name = "pyyaml", specifier = ">=6.0.4,<7" },
-    { name = "truststore", marker = "extra == 'crypto'", specifier = ">=0.10.5,<1" },
-    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2026.6" },
+    { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.2.0,<3" },
+    { name = "pyyaml", specifier = ">=6.0.1,<7" },
+    { name = "truststore", marker = "extra == 'crypto'", specifier = ">=0.10.0,<1" },
+    { name = "tzdata", marker = "sys_platform == 'win32'", specifier = ">=2024.1" },
 ]
 provides-extras = ["crypto", "verify", "mcp", "all"]
 

@@ -10,7 +10,7 @@ limits:
   max_fetch_bytes: 1048576  # largest discovery document or key set accepted
 time_claims: [exp, nbf, iat, auth_time, updated_at, xms_tcdt]
 verify:
-  leeway_seconds: 0
+  leeway_seconds: 60      # clock difference allowed with the issuer, for decode and verify
   require_exp: true
   enforce_minimum_key_length: true
   allowed_algorithms:

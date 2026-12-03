@@ -58,6 +58,36 @@ jobs:
         if: runner.os == 'Windows'
         run: uv run pytest
 
+  lowest:
+    # The oldest versions pyproject.toml allows must keep passing the tests and the audit.
+    # Where the runtime set and the locked dev tools share a package, the runtime pin wins.
+    name: Lowest dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup
+        with:
+          python-version: "3.13"
+          sync: "false"
+      - name: Install the lowest allowed dependencies and the locked dev tools
+        run: |
+          uv venv --python 3.13 .lowest
+          uv pip compile pyproject.toml --all-extras --resolution lowest-direct \
+            --python .lowest --no-header --output-file .lowest/runtime.txt
+          uv export --frozen --only-group dev --no-hashes --no-emit-project \
+            --output-file .lowest/dev.txt
+          uv pip install --python .lowest -r .lowest/runtime.txt -r .lowest/dev.txt \
+            --overrides .lowest/runtime.txt
+          uv pip install --python .lowest --no-deps --editable .
+          uv pip check --python .lowest
+      - name: Test
+        run: .lowest/bin/python -m pytest
+      - name: pip-audit
+        run: .lowest/bin/python -m pip_audit --skip-editable
+
   build:
     name: Build distributions
     runs-on: ubuntu-latest

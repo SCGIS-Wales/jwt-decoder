@@ -1,4 +1,4 @@
-JWT  RS256  signature NOT verified (decode only)
+JWT  RS256  signature not checked (decode only)
 
 Summary
   Issuer       Microsoft Entra ID v1.0, tenant 8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f
@@ -12,19 +12,19 @@ Summary
   Verify with  jwtd verify --jwks-url
                https://login.microsoftonline.com/<your tenant id>/discovery/keys --tenant
                <your tenant id> --aud <your API>
+               fill in the angle brackets with values you trust, never ones from this token
 
 Header
   typ  JWT
-  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
-  kid  entra-key-1
-  x5t  entra-key-1
+  alg  RS256        RSASSA-PKCS1-v1_5 using SHA-256
+  kid  entra-key-1  Key ID; x5t (certificate thumbprint) has the same value
 
 Claims
   aud             api://orders                                      Audience
   iss             https://sts.windows.net/8d3f0c9e-5b1a-4c7d-9e2f-0a1b2c3d4e5f/  Issuer
-  iat             1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
-  nbf             1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
-  exp             1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  iat             1796216340  2026-12-02 12:59:00 UTC  Issued at, 1 min ago
+  nbf             1796216340  2026-12-02 12:59:00 UTC  Not before, 1 min ago
+  exp             1796219940  2026-12-02 13:59:00 UTC  Expires in 59 min
   acr             1                                                 Authentication context class
   aio             AUQAu/8ZAAAA                                      Session data (internal)
   amr             pwd, mfa  Authentication methods: password, multiple factor authentication
@@ -45,10 +45,9 @@ Claims
   ver             1.0                                               Token version
   wids            fe930be7-5e62-47db-91af-98c3a49a38b1  Directory role templates: User Administrator
   _claim_names    groups: src1  Distributed claims (group overage)
-  _claim_sources  src1:
+  _claim_sources  src1:                                             Distributed claim sources
                     endpoint: https://graph.microsoft.com/v1.0/users/6c1d2e3f-4a5b-4c6d-8e7f-90a1b2c
                       3d4e5/getMemberObjects
-                  Distributed claim sources
 
 Status
   ACTIVE, expires in 59 min

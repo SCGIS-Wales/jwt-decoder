@@ -7,11 +7,13 @@ import re
 import textwrap
 import unicodedata
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
 from typing import Any, Final, TextIO
 
 import click
 
-from jwtscope.report import Report, TimeInfo
+from jwtscope.report import Report, TimeInfo, humanize_delta
+from jwtscope.summary import VERIFY_LABEL
 
 INDENT: Final = "  "
 CUSTOM_CLAIM: Final = "custom claim"
@@ -38,6 +40,10 @@ _PLACEHOLDER: Final = re.compile(r"<[^<>\s][^<>]{0,62}>")  # <your tenant id>, b
 _GLUE: Final = "\x1f"  # joins a placeholder's words while wrapping; escaped text never has it
 _MIN_TEXT: Final = 8
 _ESCAPED: Final = frozenset(("Cc", "Cf", "Zl", "Zp", "Cs"))
+UNCHECKED: Final = "signature not checked (decode only)"
+INNER_UNCHECKED: Final = "inner signature not checked"
+VERIFY_NOTE: Final = "fill in the angle brackets with values you trust, never ones from this token"
+SAME_AS_X5T: Final = "Key ID; x5t (certificate thumbprint) has the same value"
 
 
 def escape_control(text: str) -> str:
@@ -203,11 +209,10 @@ def _rows(entries: Sequence[tuple[str, Any, str]], width: int, colour: bool) -> 
         if len(prefix) > value_col:
             out.extend(_fill(name, width, INDENT, INDENT))
             prefix = pad
-        padded = (
-            _beside(prefix, lines[0], note, note_col, width) if note and len(lines) == 1 else None
-        )
+        padded = _beside(prefix, lines[0], note, note_col, width) if note else None
         if padded is not None:
             out.append(f"{prefix}{padded}  {_style(note, colour, dim=True)}")
+            out.extend(pad + line for line in lines[1:])
             continue
         out.append(f"{prefix}{lines[0]}")
         out.extend(pad + line for line in lines[1:])
@@ -216,16 +221,27 @@ def _rows(entries: Sequence[tuple[str, Any, str]], width: int, colour: bool) -> 
     return out
 
 
+def readable_time(iso: str) -> str:
+    """An ISO 8601 moment as ``2026-12-03 09:45:02 UTC``, or with its offset outside UTC."""
+    moment = datetime.fromisoformat(iso)
+    text = moment.strftime("%Y-%m-%d %H:%M:%S")
+    offset = moment.utcoffset()
+    if offset is None or offset == timedelta(0):
+        return f"{text} UTC"
+    return f"{text} {moment.isoformat()[-6:]}"
+
+
 def _time_note(name: str, info: TimeInfo, label: str) -> str:
     if info["iso"] is None:
         return f"{label}, out of range"
     relative = info["relative"] or ""
     if info["note"]:
         return f"{label}, {relative} ({info['note']})"
+    moment = readable_time(info["iso"])
     if name == "exp":
         word = "Expired" if relative.endswith("ago") else "Expires"
-        return f"{info['iso']}  {word} {relative}"
-    return f"{info['iso']}  {label}, {relative}"
+        return f"{moment}  {word} {relative}"
+    return f"{moment}  {label}, {relative}"
 
 
 def _claim_note(report: Report, name: str) -> str:
@@ -238,7 +254,10 @@ def _claim_note(report: Report, name: str) -> str:
         return _time_note(name, time, label or _TIME_LABELS.get(name, CUSTOM_CLAIM))
     value_note = info["value_note"] if info is not None else None
     label = label or CUSTOM_CLAIM
-    return f"{label}: {value_note}" if value_note else label
+    if value_note:
+        return f"{label}: {value_note}"
+    value = (report["claims"] or {}).get(name)
+    return f"{label}, {len(value)} values" if isinstance(value, list) and len(value) > 1 else label
 
 
 def _signature_state(report: Report, colour: bool, unchecked: str) -> str:
@@ -249,14 +268,14 @@ def _signature_state(report: Report, colour: bool, unchecked: str) -> str:
     if signature["state"] == "failed":
         state = _style("verification FAILED", colour, fg="red", bold=True)
         return f"{state}: {escape_control(signature['detail'])}"
-    return _style(unchecked, colour, fg="red", bold=True)
+    return _style(unchecked, colour, fg="yellow", bold=True)
 
 
 def _banner(report: Report, colour: bool) -> str:
     alg = escape_control(report["algorithm"]["alg"] or "?")
     encryption = report["encryption"]
     if encryption is None:
-        state = _signature_state(report, colour, "signature NOT verified (decode only)")
+        state = _signature_state(report, colour, UNCHECKED)
         return f"JWT  {alg}  {state}"
     algorithms = f"{alg} {escape_control(report['algorithm']['enc'] or '?')}"
     if not encryption["decrypted"]:
@@ -264,14 +283,21 @@ def _banner(report: Report, colour: bool) -> str:
     if report["inner"] is None:
         unsigned = _style("NOT signed", colour, fg="red", bold=True)
         return f"JWE  {algorithms}  decrypted, {unsigned}"
-    state = _signature_state(report, colour, "inner signature NOT verified")
+    state = _signature_state(report, colour, INNER_UNCHECKED)
     return f"JWE  {algorithms}  decrypted, {state}"
 
 
 def _header_rows(header: Mapping[str, Any], description: str | None) -> list[tuple[str, Any, str]]:
-    """Header members, with the algorithm's description beside ``alg``."""
-    note = description or ""
-    return [(name, value, note if name == "alg" else "") for name, value in header.items()]
+    """Header members, with the algorithm's description beside ``alg``. An x5t equal to the
+    kid, as AD FS sends, is shown once, beside the kid."""
+    kid = header.get("kid")
+    same = isinstance(kid, str) and header.get("x5t") == kid
+    notes = {"alg": description or "", "kid": SAME_AS_X5T if same else ""}
+    return [
+        (name, value, notes.get(name, ""))
+        for name, value in header.items()
+        if not (same and name == "x5t")
+    ]
 
 
 def status_text(report: Report) -> str:
@@ -292,9 +318,40 @@ def status_text(report: Report) -> str:
     return text
 
 
-def _status_line(report: Report, colour: bool) -> str:
+def clock_note(report: Report) -> str | None:
+    """Explain an issue time slightly ahead of this computer's clock, or None."""
+    status = report["status"]
+    ahead = status["clock_ahead_seconds"]
+    if not ahead:
+        return None
+    allowance = humanize_delta(status["leeway_seconds"])
+    return (
+        f"issued {humanize_delta(ahead)} ahead of this computer's clock, within the {allowance} "
+        "allowance (verify.leeway_seconds)"
+    )
+
+
+def _status_lines(report: Report, colour: bool, width: int) -> list[str]:
     colour_name = _STATE_COLOUR[report["status"]["state"]]
-    return INDENT + _style(status_text(report), colour, fg=colour_name, bold=True)
+    lines = [INDENT + _style(status_text(report), colour, fg=colour_name, bold=True)]
+    note = clock_note(report)
+    if note:
+        lines.extend(_style(line, colour, dim=True) for line in _fill(note, width, INDENT, INDENT))
+    return lines
+
+
+def _summary_rows(report: Report) -> list[tuple[str, Any, str]]:
+    """The Summary rows; a verify hint with placeholders says why they are there."""
+    return [
+        (
+            row["label"],
+            row["text"],
+            VERIFY_NOTE
+            if row["label"] == VERIFY_LABEL and _PLACEHOLDER.search(row["text"])
+            else "",
+        )
+        for row in report["summary"]
+    ]
 
 
 def render_text(report: Report, *, colour: bool, width: int, show_summary: bool = True) -> str:
@@ -308,8 +365,7 @@ def render_text(report: Report, *, colour: bool, width: int, show_summary: bool 
         out.append("")
 
     if show_summary and report["summary"]:
-        rows = [(row["label"], row["text"], "") for row in report["summary"]]
-        section("Summary", _rows(rows, width, colour))
+        section("Summary", _rows(_summary_rows(report), width, colour))
 
     header_rows = _header_rows(report["header"], report["algorithm"]["description"])
     section("Header", _rows(header_rows, width, colour))
@@ -332,7 +388,7 @@ def render_text(report: Report, *, colour: bool, width: int, show_summary: bool 
         section("Payload", _fill(payload, width, INDENT, INDENT))
 
     out.append(_style("Status", colour, bold=True))
-    out.append(_status_line(report, colour))
+    out.extend(_status_lines(report, colour, width))
 
     checks = report["signature"]["checks"]
     if checks:

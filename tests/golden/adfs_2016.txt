@@ -1,4 +1,4 @@
-JWT  RS256  signature NOT verified (decode only)
+JWT  RS256  signature not checked (decode only)
 
 Summary
   Issuer       AD FS at adfs.contoso.com (2016 or later)
@@ -8,24 +8,24 @@ Summary
   Granted      scopes openid, user_impersonation
   Lifetime     1 h, issued 1 min ago, expires in 59 min
   Verify with  jwtd verify --oidc https://<your AD FS host>/adfs --aud <your relying party id>
+               fill in the angle brackets with values you trust, never ones from this token
 
 Header
   typ  JWT
-  alg  RS256  RSASSA-PKCS1-v1_5 using SHA-256
-  x5t  adfs-thumbprint
-  kid  adfs-thumbprint
+  alg  RS256            RSASSA-PKCS1-v1_5 using SHA-256
+  kid  adfs-thumbprint  Key ID; x5t (certificate thumbprint) has the same value
 
 Claims
   aud          https://api.contoso.com/orders                    Audience
   iss          http://adfs.contoso.com/adfs/services/trust       Issuer
-  iat          1796216340  2026-12-02T12:59:00+00:00  Issued at, 1 min ago
-  nbf          1796216340  2026-12-02T12:59:00+00:00  Not before, 1 min ago
-  exp          1796219940  2026-12-02T13:59:00+00:00  Expires in 59 min
+  iat          1796216340  2026-12-02 12:59:00 UTC  Issued at, 1 min ago
+  nbf          1796216340  2026-12-02 12:59:00 UTC  Not before, 1 min ago
+  exp          1796219940  2026-12-02 13:59:00 UTC  Expires in 59 min
   apptype      Confidential  Application type: confidential client, holds a credential
   appid        3f9a1c2e-7b4d-4e8f-a1b2-c3d4e5f60718              Application identifier
   authmethod   http://schemas.microsoft.com/ws/2008/06/identity/authenticationmethod/password
                Authentication method: password
-  auth_time    1796216280  2026-12-02T12:58:00+00:00  Authenticated at, 2 min ago
+  auth_time    1796216280  2026-12-02 12:58:00 UTC  Authenticated at, 2 min ago
   ver          1.0                                               Token version
   scp          openid user_impersonation                         Scopes
   upn          alice@contoso.com                                 User principal name

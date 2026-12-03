@@ -20,3 +20,4 @@ Claude outputs/
 coverage.json
 .smoke/
 .sbom/
+.lowest/

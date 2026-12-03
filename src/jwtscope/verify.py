@@ -40,6 +40,13 @@ class VerifyOptions(TypedDict):
     required_claims: list[ClaimRequirement]
 
 
+def checked_leeway(seconds: int) -> int:
+    """``seconds`` when it is a usable clock skew allowance; KeyMaterialError otherwise."""
+    if seconds < 0:
+        raise KeyMaterialError("leeway must be zero or more seconds")
+    return seconds
+
+
 def options_from_config(
     cfg: Config,
     *,
@@ -56,9 +63,7 @@ def options_from_config(
     allowed = [a for a in vcfg["allowed_algorithms"] if not wanted or a in wanted]
     if not allowed:
         raise KeyMaterialError("none of the requested algorithms is in verify.allowed_algorithms")
-    leeway = vcfg["leeway_seconds"] if leeway_seconds is None else leeway_seconds
-    if leeway < 0:
-        raise KeyMaterialError("leeway must be zero or more seconds")
+    leeway = checked_leeway(vcfg["leeway_seconds"] if leeway_seconds is None else leeway_seconds)
     return VerifyOptions(
         allowed_algorithms=allowed,
         audiences=list(dict.fromkeys(audiences)),

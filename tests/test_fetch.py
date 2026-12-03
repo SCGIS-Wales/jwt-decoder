@@ -1,6 +1,7 @@
 import email.utils
 import socket
 import ssl
+import sys
 from pathlib import Path
 
 import pytest
@@ -193,6 +194,19 @@ def test_untrusted_certificates_fail_at_once_with_a_hint(server: Server) -> None
         fetch_json(server.base + "/doc", SETTINGS, max_bytes=100, opener=opener, sleep=waits.append)
     assert waits == []
     assert "/doc" not in server.hits
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="truststore uses OpenSSL's paths on Linux only")
+def test_the_system_trust_store_completes_a_handshake(
+    server: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Linux the default context trusts the CA file that OpenSSL's environment variable
+    names. truststore releases before 0.9.1 fail every completed handshake on Python 3.13."""
+    server.routes["/doc"] = Reply(200, b'{"a": 1}')
+    monkeypatch.setenv(ssl.get_default_verify_paths().openssl_cafile_env, str(server.ca_file))
+    opener = build_opener(make_ssl_context())
+    fetched = fetch_json(server.base + "/doc", SETTINGS, max_bytes=100, opener=opener)
+    assert fetched["document"] == {"a": 1}
 
 
 @pytest.mark.parametrize(
